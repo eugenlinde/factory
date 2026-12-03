@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/*
+      - run: bash pins.sh
+      - run: bash factory/test/run.sh
+      - run: bash factory/test/review.sh
+      - run: bash factory/test/implement.sh
+      - run: bash factory/test/spec.sh
+      - run: bash factory/test/queue.sh
+      - run: bash factory/test/config.sh

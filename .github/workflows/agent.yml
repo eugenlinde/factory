@@ -1,0 +1,359 @@
+name: Agent
+
+on:
+  workflow_call:
+    inputs:
+      role:
+        description: build (the implementation agent) or fix (the fix agent)
+        required: true
+        type: string
+      number:
+        description: The issue's number
+        required: true
+        type: string
+      branch:
+        description: factory/issue-<number>
+        required: true
+        type: string
+      pr:
+        description: The factory pull request's number
+        required: true
+        type: string
+      prompt:
+        description: What the agent is asked to do
+        required: true
+        type: string
+      before:
+        description: For a fix, the branch's newest commit before the agent ran
+        required: false
+        type: string
+        default: ''
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Named here so that the jobs below may use it; its value comes from their environment, factory
+        required: false
+
+permissions: {}
+
+env:
+  REPO: ${{ github.repository }}
+  MODEL: ${{ vars.FACTORY_MODEL_IMPLEMENT || 'claude-sonnet-5-5' }}
+  FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: factory
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    outputs:
+      outcome: ${{ steps.numbers.outputs.outcome }}
+      turns: ${{ steps.numbers.outputs.turns }}
+      seconds: ${{ steps.numbers.outputs.seconds }}
+      cost: ${{ steps.numbers.outputs.cost }}
+      denials: ${{ steps.numbers.outputs.denials }}
+      tools: ${{ steps.numbers.outputs.tools }}
+      shots: ${{ steps.shots.outputs.artifact-url }}
+    steps:
+      - name: The factory's core, at the version the project pinned
+        uses: actions/checkout@v7
+        with:
+          repository: eugenlinde/factory
+          ref: v0.1.0
+          path: core
+          persist-credentials: false
+
+      - name: The project's settings, from main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          path: project
+          persist-credentials: false
+
+      - name: Only a factory branch, and for a fix only the pull request as the gate saw it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: ${{ inputs.role }}
+          NUMBER: ${{ inputs.number }}
+          BRANCH: ${{ inputs.branch }}
+          PR: ${{ inputs.pr }}
+          BEFORE: ${{ inputs.before }}
+        run: |
+          case "$ROLE" in build|fix) ;; *) echo "Unknown role" >&2; exit 1 ;; esac
+          if [[ ! $NUMBER =~ ^[1-9][0-9]{0,6}$ ]] || [ "$BRANCH" != "factory/issue-$NUMBER" ] || [[ ! $PR =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "Not a factory branch" >&2
+            exit 1
+          fi
+          if [ "$ROLE" = fix ] && [[ ! $BEFORE =~ ^[0-9a-f]{40}$ ]]; then
+            echo "A fix needs the commit it starts from" >&2
+            exit 1
+          fi
+          if [[ ! $MODEL =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]]; then
+            echo "The model's name is not a plain name" >&2
+            exit 1
+          fi
+          if [ "$ROLE" = fix ]; then
+            . core/factory/forge.sh
+            now=$(forge_pr_view "$REPO" "$PR" state,headRefOid '.state + " " + .headRefOid')
+            if [ "$now" != "OPEN $BEFORE" ]; then
+              echo "The pull request was closed or moved on after the gate asked for this fix" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Put the scripts where the agent cannot write, and read the project's settings
+        id: settings
+        run: |
+          set -f
+          cp -R core/factory "$RUNNER_TEMP/factory"
+          cp -R project/.factory "$RUNNER_TEMP/project-factory"
+          sudo install -m 755 project/.factory/check.sh /usr/local/bin/factory-check
+          . core/factory/config.sh
+          tools=""
+          for path in $(factory_writable_paths); do
+            tools+="Edit(./$path**),Write(./$path**),"
+          done
+          for check in $(factory_config checks); do
+            [[ $check =~ ^[a-z0-9-]{1,30}$ ]] && tools+="Bash(factory-check $check),"
+          done
+          java=$(factory_config java_version)
+          node=$(factory_config node_version)
+          artifacts=$(factory_config agent_artifacts)
+          [[ $java =~ ^[0-9]{1,3}$ ]] || java=""
+          [[ $node =~ ^[0-9]{1,3}$ ]] || node=""
+          [[ $artifacts =~ ^[A-Za-z0-9_-][A-Za-z0-9._/-]*$ ]] && [[ ! $artifacts =~ \.\. ]] || artifacts=""
+          echo "allowed=${tools}mcp__github_file_ops__commit_files"
+          {
+            echo "allowed=${tools}mcp__github_file_ops__commit_files"
+            echo "java=$java"
+            echo "node=$node"
+            echo "artifacts=$artifacts"
+          } >> "$GITHUB_OUTPUT"
+          rm -rf core project
+
+      - name: The branch, for the agent to work in
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.role == 'fix' && inputs.before || inputs.branch }}
+          persist-credentials: false
+
+      - name: Java, for the agent's own checks
+        if: ${{ steps.settings.outputs.java != '' }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ steps.settings.outputs.java }}
+
+      - name: Node, for the agent's own checks
+        if: ${{ steps.settings.outputs.node != '' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.settings.outputs.node }}
+
+      - name: The project's own setup (from main), on this branch
+        continue-on-error: true
+        run: |
+          if [ -x "$RUNNER_TEMP/project-factory/setup.sh" ]; then
+            "$RUNNER_TEMP/project-factory/setup.sh"
+          fi
+
+      - name: The agent (claude-code-action v1 at b5e3765)
+        id: agent
+        continue-on-error: true
+        timeout-minutes: 30
+        uses: anthropics/claude-code-action@b5e37652b7d48df841bfddfd6520610e19bf3136
+        env:
+          CLAUDE_BRANCH: ${{ inputs.branch }}
+          BASH_DEFAULT_TIMEOUT_MS: 900000
+          BASH_MAX_TIMEOUT_MS: 900000
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: ${{ inputs.prompt }}
+          use_commit_signing: true
+          allowed_bots: claude,github-actions
+          claude_args: >-
+            --model ${{ env.MODEL }}
+            --tools "Read,Grep,Glob,Edit,Write,Bash"
+            --allowedTools "${{ steps.settings.outputs.allowed }}"
+            --disallowedTools "Read(./.git/**),Edit(./.git/**),Write(./.git/**)"
+            --permission-mode dontAsk
+            --max-budget-usd 10
+
+      - name: Screenshots of the agent's browser check, kept with this run for 7 days
+        id: shots
+        if: ${{ !cancelled() && steps.settings.outputs.artifacts != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-browser-check
+          path: ${{ steps.settings.outputs.artifacts }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: The run's numbers
+        id: numbers
+        if: ${{ !cancelled() }}
+        env:
+          AGENT_OUTCOME: ${{ steps.agent.outcome }}
+          EXECUTION_FILE: ${{ steps.agent.outputs.execution_file }}
+        run: |
+          cd "$RUNNER_TEMP"
+          outcome=failure
+          if [ "$AGENT_OUTCOME" = "success" ]; then
+            outcome=success
+          fi
+          numbers=$(factory/implement/run-numbers.sh "${EXECUTION_FILE:-none}" | grep -E '^(turns|seconds|cost|denials|tools)=[A-Za-z0-9_.,]*$')
+          echo "outcome=$outcome"
+          printf '%s\n' "$numbers"
+          {
+            echo "outcome=$outcome"
+            printf '%s\n' "$numbers"
+          } >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: agent
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: factory
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: The factory's core, at the version the project pinned
+        uses: actions/checkout@v7
+        with:
+          repository: eugenlinde/factory
+          ref: v0.1.0
+          path: core
+          persist-credentials: false
+
+      - name: The project's settings, from main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          path: project
+          persist-credentials: false
+
+      - name: Read back what landed on the branch, and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ROLE: ${{ inputs.role }}
+          NUMBER: ${{ inputs.number }}
+          BRANCH: ${{ inputs.branch }}
+          PR: ${{ inputs.pr }}
+          BEFORE: ${{ inputs.before }}
+          OUTCOME: ${{ needs.agent.outputs.outcome }}
+          TURNS: ${{ needs.agent.outputs.turns }}
+          SECONDS_USED: ${{ needs.agent.outputs.seconds }}
+          COST: ${{ needs.agent.outputs.cost }}
+          DENIALS: ${{ needs.agent.outputs.denials }}
+          TOOLS: ${{ needs.agent.outputs.tools }}
+          SHOTS: ${{ needs.agent.outputs.shots }}
+        run: |
+          report=core/factory/implement/report.sh
+          case "$ROLE" in build|fix) ;; *) echo "Unknown role" >&2; exit 1 ;; esac
+          if [[ ! $NUMBER =~ ^[1-9][0-9]{0,6}$ ]] || [ "$BRANCH" != "factory/issue-$NUMBER" ] || [[ ! $PR =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "Not a factory branch" >&2
+            exit 1
+          fi
+          agent=failure
+          if [ "$OUTCOME" = "success" ]; then
+            agent=success
+          fi
+          [[ $TURNS =~ ^[0-9]{1,9}$ ]] || TURNS=0
+          [[ $SECONDS_USED =~ ^[0-9]{1,9}$ ]] || SECONDS_USED=0
+          [[ $DENIALS =~ ^[0-9]{1,9}$ ]] || DENIALS=0
+          [[ $COST =~ ^[0-9]{1,6}(\.[0-9]{1,4})?$ ]] || COST=0
+          [[ $TOOLS =~ ^[A-Za-z0-9_.,]{1,400}$ ]] || TOOLS=none
+          before=()
+          if [ "$ROLE" = fix ]; then
+            if [[ ! $BEFORE =~ ^[0-9a-f]{40}$ ]]; then
+              echo "A fix needs the commit it starts from" >&2
+              exit 1
+            fi
+            before=(--before "$BEFORE")
+          fi
+          answer=$(core/factory/implement/check-branch.sh --repo "$REPO" --branch "$BRANCH" --pr "$PR" --out "$RUNNER_TEMP/implement" "${before[@]}")
+          result=$(printf '%s\n' "$answer" | sed -n 's/^result=//p' | head -n 1)
+          files=$(printf '%s\n' "$answer" | sed -n 's/^files=//p' | head -n 1)
+          [[ $files =~ ^[0-9]{1,6}$ ]] || files=0
+          case "$result" in
+            ok|empty|unchanged|moved|outside|too-many|token|closed) ;;
+            *) result=failed ;;
+          esac
+          if [ "$ROLE" = build ] && { [ "$result" = unchanged ] || [ "$result" = moved ]; }; then
+            result=failed
+          fi
+          if [ "$ROLE" = fix ] && [ "$result" = empty ]; then
+            result=failed
+          fi
+          echo "role=$ROLE agent=$agent result=$result files=$files tools=$TOOLS"
+          {
+            echo "### Issue $NUMBER → pull request $PR ($ROLE)"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Agent's run | $agent |"
+            echo "| What landed | $result, $files files |"
+            echo "| Model | $MODEL |"
+            echo "| Turns | $TURNS |"
+            echo "| Seconds | $SECONDS_USED |"
+            echo "| Estimated cost (not billed on a subscription) | $COST |"
+            echo "| Tool calls refused | $DENIALS |"
+            echo "| Tools called | $TOOLS |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          numbers=(--model "$MODEL" --agent "$agent" --turns "$TURNS" --cost "$COST" --seconds "$SECONDS_USED" --denials "$DENIALS")
+          if [[ $SHOTS =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/runs/[0-9]{1,20}/artifacts/[0-9]{1,20}$ ]]; then
+            numbers+=(--shots "$SHOTS")
+          fi
+          status=0
+          case "$result" in
+            ok)
+              if [ "$ROLE" = fix ]; then
+                "$report" fixed --repo "$REPO" --issue "$NUMBER" --pr "$PR" "${numbers[@]}" || status=1
+              else
+                "$report" finished --repo "$REPO" --issue "$NUMBER" --pr "$PR" "${numbers[@]}" || status=1
+              fi
+              if [ "$agent" != "success" ]; then
+                status=1
+              fi
+              ;;
+            closed)
+              "$report" closed --repo "$REPO" --issue "$NUMBER" --pr "$PR" --branch "$BRANCH" --role "$ROLE" || status=1
+              ;;
+            empty)
+              "$report" empty --repo "$REPO" --issue "$NUMBER" --pr "$PR" --branch "$BRANCH" --agent "$agent" || true
+              status=1
+              ;;
+            moved)
+              "$report" moved --repo "$REPO" --issue "$NUMBER" --pr "$PR" || true
+              status=1
+              ;;
+            unchanged)
+              "$report" unchanged --repo "$REPO" --issue "$NUMBER" --pr "$PR" --agent "$agent" || true
+              status=1
+              ;;
+            outside)
+              "$report" outside --repo "$REPO" --issue "$NUMBER" --pr "$PR" --files "$RUNNER_TEMP/implement/outside.txt" --role "$ROLE" || true
+              status=1
+              ;;
+            too-many)
+              "$report" too-many --repo "$REPO" --issue "$NUMBER" --pr "$PR" --role "$ROLE" || true
+              status=1
+              ;;
+            token)
+              "$report" token --repo "$REPO" --issue "$NUMBER" --pr "$PR" --branch "$BRANCH" --role "$ROLE" || true
+              status=1
+              ;;
+            *)
+              "$report" unchecked --repo "$REPO" --issue "$NUMBER" --pr "$PR" --role "$ROLE" || true
+              status=1
+              ;;
+          esac
+          exit "$status"

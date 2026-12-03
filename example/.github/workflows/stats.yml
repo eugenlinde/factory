@@ -1,0 +1,16 @@
+name: Factory numbers
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stats:
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    uses: eugenlinde/factory/.github/workflows/stats.yml@v0.1.0

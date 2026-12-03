@@ -1,0 +1,37 @@
+name: Factory numbers
+
+on:
+  workflow_call:
+    inputs:
+      days:
+        description: How many days back
+        required: false
+        type: string
+        default: '7'
+
+permissions: {}
+
+jobs:
+  stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DAYS: ${{ inputs.days }}
+    steps:
+      - name: The factory's core, at the version the project pinned
+        uses: actions/checkout@v7
+        with:
+          repository: eugenlinde/factory
+          ref: v0.1.0
+          path: core
+          persist-credentials: false
+
+      - name: The numbers, shown on this run's summary page
+        run: |
+          [[ $DAYS =~ ^[1-9][0-9]{0,2}$ ]] || DAYS=7
+          core/factory/stats.sh "$GITHUB_REPOSITORY" "$DAYS" | tee -a "$GITHUB_STEP_SUMMARY"

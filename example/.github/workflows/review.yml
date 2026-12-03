@@ -1,0 +1,27 @@
+name: Review
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the pull request to review
+        required: true
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+      id-token: write
+    uses: eugenlinde/factory/.github/workflows/review.yml@v0.1.0
+    with:
+      pr: ${{ inputs.pr }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

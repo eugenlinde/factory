@@ -1,0 +1,7 @@
+open_limit=2
+writable_paths=src/ test/ docs/
+checks=all
+project_rules=CLAUDE.md
+protected_paths=^(\.github/|\.factory/|migrations/|package\.json$)
+node_version=22
+agent_artifacts=test-results

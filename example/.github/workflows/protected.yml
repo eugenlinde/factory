@@ -1,0 +1,16 @@
+name: Protected areas
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  label:
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    uses: eugenlinde/factory/.github/workflows/protected.yml@v0.1.0
