@@ -55,10 +55,10 @@ check "$pack:test failure comes from the go test step" 1 "$said"
 
 for fixture in "$ROOT/stacks/$pack/fixture"/main-*; do
   [ -d "$fixture" ] || continue
-  before=$(cd "$fixture" && find . | sort)
+  before=$(cd "$fixture" && find . -type f -exec shasum {} + | sort)
   run_check "$fixture" build > /dev/null
   status=$?
-  after=$(cd "$fixture" && find . | sort)
+  after=$(cd "$fixture" && find . -type f -exec shasum {} + | sort)
   check "$pack:build in $(basename "$fixture") exits 0" 0 "$status"
   check "$pack:build in $(basename "$fixture") leaves no files" "$before" "$after"
 done
