@@ -103,6 +103,42 @@ printf '%s\n' 'checks=e2e' > "$FACTORY_CONFIG"
 rm "$WORK/repo/.factory/check.sh"
 check "a plain name without project check.sh fails" "2|factory: no project check.sh" "$(run e2e)"
 
+tools() {
+  (cd "$WORK/repo" && FACTORY_WORKSPACE="$WORK/repo" "$FACTORY/tools.sh" 2> /dev/null | paste -sd ',' -)
+}
+
+mkdir -p "$WORK/core/stacks/gop" "$WORK/core/stacks/nodep" "$WORK/core/stacks/node2" "$WORK/repo/svc-go" "$WORK/repo/web" "$WORK/repo/web2"
+printf '%s\n' 'tools=go' 'go_default=1.20' > "$WORK/core/stacks/gop/pack.conf"
+printf '%s\n' 'tools=node bogus' 'node_default=22' > "$WORK/core/stacks/nodep/pack.conf"
+printf '%s\n' 'tools=node' 'node_default=18' > "$WORK/core/stacks/node2/pack.conf"
+printf '%s\n' 'module x' 'go 1.27.4' > "$WORK/repo/svc-go/go.mod"
+
+echo "tools.sh"
+printf '%s\n' 'stacks=gop@svc-go nodep@web' > "$FACTORY_CONFIG"
+check "go version comes from go.mod" "go=1.27.4,node=22,java=,python=" "$(tools)"
+printf '%s\n' 'stacks=gop@svc-go' 'go_version=1.28' >> "$FACTORY_CONFIG"
+check "the config overrides go.mod" "go=1.28" "$(tools | cut -d, -f1)"
+printf '%s\n' 'stacks=nodep@web' > "$FACTORY_CONFIG"
+check "node falls back to pack.conf" "node=22" "$(tools | cut -d, -f2)"
+printf '%s\n' 'v20.11.1' 'ignored' > "$WORK/repo/web/.nvmrc"
+check "nvmrc wins over the default and loses the v" "node=20.11.1" "$(tools | cut -d, -f2)"
+printf '%s\n' 'stacks=gop@svc-go' > "$FACTORY_CONFIG"
+printf '%s\n' 'module x' 'go 1.27;rm -rf' > "$WORK/repo/svc-go/go.mod"
+check "an unsafe version is dropped" "go=" "$(tools | cut -d, -f1)"
+printf '%s\n' 'stacks=gop@svc-go' 'go_version=1.2$(x)' > "$FACTORY_CONFIG"
+check "an unsafe config version is dropped" "go=" "$(tools | cut -d, -f1)"
+check "no pack, no tool" "python=" "$(tools | cut -d, -f4)"
+printf '%s\n' 'stacks=nodep@web node2@web2' > "$FACTORY_CONFIG"
+rm "$WORK/repo/web/.nvmrc"
+printf '%s\n' '16' > "$WORK/repo/web2/.nvmrc"
+check "the first pack wins for a shared tool" "node=22" "$(tools | cut -d, -f2)"
+printf '%s\n' 'stacks=nodep@web' 'node_version = 24' > "$FACTORY_CONFIG"
+check "spaces around = in config are allowed" "node=24" "$(tools | cut -d, -f2)"
+printf '%s\n' 'stacks=nope' > "$FACTORY_CONFIG"
+check "an unknown stack exits 2 with no output" "2|" "$(cd "$WORK/repo" && out=$(FACTORY_WORKSPACE="$WORK/repo" "$FACTORY/tools.sh" 2> /dev/null); echo "$?|$out")"
+: > "$FACTORY_CONFIG"
+check "no stacks prints four empty lines" "go=,node=,java=,python=" "$(tools)"
+
 echo
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
