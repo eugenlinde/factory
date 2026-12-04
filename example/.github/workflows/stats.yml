@@ -13,4 +13,4 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-    uses: eugenlinde/factory/.github/workflows/stats.yml@v0.2.0
+    uses: eugenlinde/factory/.github/workflows/stats.yml@v0.2.1
