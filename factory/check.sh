@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091,SC1090
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-# shellcheck disable=SC1091
 . "$HERE/config.sh"
 
 name=${1:-}
@@ -60,12 +60,24 @@ target="$workspace/$dir"
   exit 1
 }
 
-if [ -n "$before" ]; then
-  if ! output=$(cd "$target" && bash "$before" 2>&1); then
-    echo "factory: before.sh failed" >&2
-    tail -n 30 <<< "$output" >&2
-    exit 1
+log=$(mktemp)
+failed="$log.failed"
+(
+  cd "$target" || exit 1
+  if [ -n "$before" ]; then
+    : > "$failed"
+    . "$before" > "$log" 2>&1 || exit 1
+    rm -f "$failed"
   fi
+  rm -f "$log"
+  exec bash "$pack_check" "$check"
+)
+status=$?
+if [ -e "$failed" ]; then
+  echo "factory: before.sh failed" >&2
+  tail -n 30 "$log" >&2
+  rm -f "$log" "$failed"
+  exit 1
 fi
-
-cd "$target" && exec bash "$pack_check" "$check"
+rm -f "$log"
+exit "$status"

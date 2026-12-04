@@ -70,6 +70,18 @@ check "the failure names the hook and shows its output" "1|factory: before.sh fa
 printf '%s\n' 'seq 1 50' 'exit 1' > "$WORK/core/stacks/go/before.sh"
 check "only the last 30 lines of the hook are shown" "31" "$(run_all go:test | tr ',' '\n' | wc -l | tr -d ' ')"
 
+printf '%s\n' 'export X=from-hook' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'echo "$X"' > "$WORK/core/stacks/go/check.sh"
+check "before.sh exports reach the check" "0|from-hook" "$(run go:test)"
+printf '%s\n' 'sleep 30 &' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'echo done' > "$WORK/core/stacks/go/check.sh"
+SECONDS=0
+result=$(run go:test)
+elapsed=slow
+[ "$SECONDS" -lt 10 ] && elapsed=fast
+check "a background daemon in before.sh does not hang the check" "0|done fast" "$result $elapsed"
+pkill -f 'sleep 30' 2> /dev/null
+
 mkdir -p "$WORK/repo/.factory/stacks/go"
 : > "$WORK/repo/.factory/stacks/go/before.sh"
 printf '%s\n' 'echo ok' > "$WORK/core/stacks/go/check.sh"
