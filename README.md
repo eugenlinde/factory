@@ -52,11 +52,15 @@ rounds, estimated cost).
   file is outside those places, or if the token's value appears in the diff.
 - **Agent output is data.** Specs and reviews come back as JSON checked
   against a schema; nothing an agent writes is executed.
-- **Scripts run from trusted code only**: the core at the pinned tag, the
-  project's `.factory/` from `main`. Never from the pull request. This
-  includes stack packs: a pack's `check.sh`, `before.sh` and prompt
-  add-ons come from the core tag, or from the project's `.factory/stacks/`
-  on `main`, never from the branch the agent is changing.
+- **The scripts that decide what runs come from trusted code only**: the
+  core at the pinned tag, the project's `.factory/` from `main`. Never from
+  the pull request. This includes stack packs: a pack's `check.sh`,
+  `before.sh` and prompt add-ons come from the core tag, or from the
+  project's `.factory/stacks/` on `main`, never from the branch the agent
+  is changing. The code those scripts run is the agent's branch, as in
+  normal CI: `go test` and the project's npm or yarn scripts execute it,
+  on a runner where the code has sudo. "Where the agent cannot write"
+  means the agent's edit tools, not the code it writes.
 - **The agent job caches nothing.** The setup actions for Go, Node and
   Python run with caching switched off. A cache written by one run is read
   by the next; a poisoned cache would put someone else's files into a job
@@ -64,8 +68,10 @@ rounds, estimated cost).
 - **The reusable CI workflows are ordinary CI.** `stack-go.yml` and
   `stack-node-web.yml` check out the caller's pull request and run its
   code, like any CI, with read-only permissions and no secrets. The pack's
-  own scripts still come from the core tag. That is the difference from
-  the agent job, which never runs the pull request's code with the token.
+  own scripts still come from the core tag, unless the project overrides
+  them. The agent job also runs the branch's code through the checks, but
+  there the token is present and the project's overrides come from
+  `main`.
 - **No merge, no deploy.** The factory never merges, and has no access to
   your servers.
 
@@ -124,7 +130,7 @@ To stop the factory: set `FACTORY_ENABLED` to anything but `true`.
    workflows pin themselves to, commits and tags; then
    `git push origin main v0.2.0`.
 4. Dependabot in each project opens a pull request that bumps
-   `@v0.1.0` to `@v0.2.0` in its caller workflows. The project's CI and
+   the tag in its caller workflows to the current one. The project's CI and
    your review decide whether it goes in.
 
 The reusable workflows check out this repository's scripts at the same tag
@@ -142,7 +148,7 @@ A pack holds these files:
 
 | File | What it is for |
 |---|---|
-| `pack.conf` | `tools=` (which of go, node, java, python it needs), `<tool>_default=` (the version when nothing else says), `checks=` (the check names it offers; informational, the project's own `checks=` decides what may run) |
+| `pack.conf` | `tools=` (which of go, node, java, python it needs), `<tool>_default=` (the version when nothing else says), `checks=` (the check names it offers; used by the pack's own tests; the project's `checks=` decides what the agent may run) |
 | `check.sh NAME` | runs one check in the project's folder; exit 0 is green. Prints a short summary, and the end of the log when it fails |
 | `implement.md` | rules added to the implementation and fix agents' prompt |
 | `review.md` | rules added to the review agent's prompt |
@@ -165,7 +171,8 @@ checks=go:test go:build node-web:lint node-web:test node-web:build
 - Pack checks are named `pack:check`. A name only counts if its pack is in
   `stacks`. The agent runs one as `factory-check go:test`, which goes to the
   pack's folder and runs the pack's `check.sh test` there. A plain name
-  (`all`, `lint`) still means your own `.factory/check.sh`.
+  (`all`, `lint`) still means your own `.factory/check.sh`, run as
+  `bash <project>/check.sh NAME`, so it must be a bash script.
 - A pack name the core does not have stops the agent job at once with
   `factory: unknown stack <name>`. It is never skipped quietly.
 
@@ -207,7 +214,7 @@ a setup step. `factory/tools.sh` does this; run it to see the result.
 
 Some checks need something running first, such as a database. A pack, or
 your project through an override, can have a `before.sh`. `factory-check`
-runs it in the pack's directory right before the check. It is sourced, not
+runs it in the project's directory for that stack right before the check. It is sourced, not
 started as a separate program, so anything it `export`s is visible to the
 check. For example, a project that tests against Postgres might put this
 in `.factory/stacks/go/before.sh`:
@@ -259,12 +266,19 @@ jobs:
 ```
 
 `stack-go.yml` takes `directory` and `postgres` (starts a Postgres
-service; `before.sh` runs before the test only when `postgres: true` and
-`.factory/stacks/go/before.sh` is non-empty, and it comes from the pull
-request's checkout). `stack-node-web.yml` takes `directory` and `node-version`
+service). `stack-node-web.yml` takes `directory` and `node-version`
 (used only when the folder has no `.nvmrc`). Both check out the pull
-request, set up the toolchain without caching, and run the pack's
-`check.sh`. Your CI workflow must keep the name `CI`.
+request and the core (moved to the runner's temp folder, so the project's
+linters do not scan it), set up the toolchain without caching, and run the
+pack's `check.sh`.
+
+They follow the same override rule as the agent: for `check.sh` (and
+`before.sh` in `stack-go.yml`), the project's
+`.factory/stacks/<pack>/<file>` is used if it exists (switched off if
+empty), else the core's. An empty `check.sh` override fails the job, as it
+does for the agent. `before.sh` runs before the test only when
+`postgres: true`. The override comes from the pull request's checkout, as
+in normal CI. Your CI workflow must keep the name `CI`.
 
 ### Adding a pack
 
@@ -326,7 +340,7 @@ Forgejo Actions largely accepts.
 ## Tests
 
 ```bash
-shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* factory/test/packs.sh stacks/*/check.sh
+shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* stacks/*/check.sh
 bash factory/test/run.sh && bash factory/test/review.sh && bash factory/test/implement.sh \
   && bash factory/test/spec.sh && bash factory/test/queue.sh && bash factory/test/config.sh \
   && bash factory/test/check.sh

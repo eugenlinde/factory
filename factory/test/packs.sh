@@ -46,7 +46,8 @@ for fixture in "$ROOT/stacks/$pack/fixture"/pass*; do
   [ -d "$fixture" ] || continue
   for name in "${names[@]}"; do
     run_check "$fixture" "$name" > /dev/null
-    check "$pack:$name passes on fixture/$(basename "$fixture")" 0 "$?"
+    status=$?
+    check "$pack:$name passes on fixture/$(basename "$fixture")" 0 "$status"
   done
 done
 
@@ -58,6 +59,16 @@ check "$pack:test fails on fixture/fail" 1 "$failed"
 said=0
 grep -qx "FAIL $fail_label" <<< "$out" && said=1
 check "$pack:test failure is labelled FAIL $fail_label" 1 "$said"
+
+for fixture in "$ROOT/stacks/$pack/fixture"/unformatted*; do
+  [ -d "$fixture" ] || continue
+  out=$(run_check "$fixture" test)
+  status=$?
+  check "$pack:test fails on fixture/unformatted" 1 "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
+  shown=0
+  grep -q '^[-+]' <<< "$out" && shown=1
+  check "$pack:test prints a diff for fixture/unformatted" 1 "$shown"
+done
 
 for fixture in "$ROOT/stacks/$pack/fixture"/main-*; do
   [ -d "$fixture" ] || continue

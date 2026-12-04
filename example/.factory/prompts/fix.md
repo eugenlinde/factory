@@ -1,4 +1,4 @@
-Checks you may run, each with the Bash tool and written exactly so: `factory-check all` (the whole test suite).
+Checks you may run, each with the Bash tool and written exactly so: `factory-check node-web:lint`, `factory-check node-web:test`, `factory-check node-web:build`.
 
 Places you may write: `src/`, `test/`, `docs/`.
 

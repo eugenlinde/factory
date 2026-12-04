@@ -42,6 +42,22 @@ jobs:
           ref: v0.1.0
           path: core
           persist-credentials: false
+      - name: Move the core out of the project's tree and pick the pack files
+        run: |
+          mv core "$RUNNER_TEMP/core"
+          pick() {
+            local override="$GITHUB_WORKSPACE/.factory/stacks/go/$1"
+            if [ -f "$override" ]; then
+              [ -s "$override" ] && echo "$override"
+            else
+              echo "$RUNNER_TEMP/core/stacks/go/$1"
+            fi
+            return 0
+          }
+          check=$(pick check.sh)
+          [ -n "$check" ] || { echo "pack go has no check.sh" >&2; exit 1; }
+          echo "CHECK_SH=$check" >> "$GITHUB_ENV"
+          echo "BEFORE_SH=$(pick before.sh)" >> "$GITHUB_ENV"
       - name: Directory is a plain path inside the repository
         run: |
           [[ $DIRECTORY =~ ^(\.|[A-Za-z0-9_][A-Za-z0-9._/-]*)$ ]] || { echo "bad directory" >&2; exit 1; }
@@ -53,13 +69,12 @@ jobs:
       - name: Test
         run: |
           cd "$DIRECTORY"
-          before="$GITHUB_WORKSPACE/.factory/stacks/go/before.sh"
-          if [ "$POSTGRES" = "true" ] && [ -s "$before" ]; then
+          if [ "$POSTGRES" = "true" ] && [ -n "$BEFORE_SH" ]; then
             # shellcheck source=/dev/null
-            . "$before"
+            . "$BEFORE_SH"
           fi
-          bash "$GITHUB_WORKSPACE/core/stacks/go/check.sh" test
+          bash "$CHECK_SH" test
       - name: Build
         run: |
           cd "$DIRECTORY"
-          bash "$GITHUB_WORKSPACE/core/stacks/go/check.sh" build
+          bash "$CHECK_SH" build

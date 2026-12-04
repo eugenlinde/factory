@@ -6,5 +6,5 @@
 - Tests drive the UI like a user and assert on what is visible: roles, labels and text, not component internals or CSS classes.
 - Tests include the failure and empty cases, not only the happy path.
 - Add a dependency only when the platform and existing dependencies cannot do the job.
-- Run lint, test and build before finishing; all three must pass.
+- Run `factory-check node-web:lint`, `factory-check node-web:test` and `factory-check node-web:build` before finishing; all three must pass.
 - No comments in code.

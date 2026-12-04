@@ -4,7 +4,7 @@
 - Never ignore an error. Handle it or return it.
 - Pass `context.Context` as the first argument to anything that does I/O, and honour its cancellation.
 - Table-driven tests that include the failure cases, not only the happy path.
-- Run `gofmt -w .` before finishing. `check.sh test` fails on unformatted files.
+- Run `factory-check go:test` and `factory-check go:build` before finishing; go:test prints the gofmt diff for unformatted files.
 - Standard library first. Add a dependency only when the standard library cannot do the job.
 - Build SQL with placeholders, never string concatenation.
 - No comments in code.

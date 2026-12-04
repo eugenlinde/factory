@@ -20,6 +20,7 @@ first_line() {
   [ -f "$file" ] || return 0
   IFS= read -r line < "$file" || true
   line=${line%$'\r'}
+  line=${line%"${line##*[![:space:]]}"}
   line=${line#v}
   printf '%s\n' "$line"
 }
@@ -38,11 +39,18 @@ version_file() {
   printf '%s\n' "$version"
 }
 
+valid_version() {
+  local version=$1
+  [[ $version =~ $version_pattern ]] && printf '%s\n' "$version"
+  return 0
+}
+
 stacks=$(factory_stacks) || exit 2
 
 resolved=()
 for tool in "${all_tools[@]}"; do
-  resolved+=("$(factory_config "${tool}_version")")
+  configured=$(factory_config "${tool}_version")
+  resolved+=("$(valid_version "$configured")")
 done
 
 while read -r pack dir; do
@@ -54,14 +62,12 @@ while read -r pack dir; do
     tool=${all_tools[$index]}
     [ -z "${resolved[$index]}" ] || continue
     [[ " ${listed[*]:-} " == *" $tool "* ]] || continue
-    version=$(version_file "$tool" "$workspace/$dir")
-    [ -n "$version" ] || version=$(pack_conf "$conf" "${tool}_default")
+    version=$(valid_version "$(version_file "$tool" "$workspace/$dir")")
+    [ -n "$version" ] || version=$(valid_version "$(pack_conf "$conf" "${tool}_default")")
     resolved[index]=$version
   done
 done <<< "$stacks"
 
 for index in "${!all_tools[@]}"; do
-  version=${resolved[$index]}
-  [[ $version =~ $version_pattern ]] || version=""
-  printf '%s=%s\n' "${all_tools[$index]}" "$version"
+  printf '%s=%s\n' "${all_tools[$index]}" "${resolved[$index]}"
 done

@@ -28,6 +28,21 @@ jobs:
           ref: v0.1.0
           path: core
           persist-credentials: false
+      - name: Move the core out of the project's tree and pick the pack files
+        run: |
+          mv core "$RUNNER_TEMP/core"
+          pick() {
+            local override="$GITHUB_WORKSPACE/.factory/stacks/node-web/$1"
+            if [ -f "$override" ]; then
+              [ -s "$override" ] && echo "$override"
+            else
+              echo "$RUNNER_TEMP/core/stacks/node-web/$1"
+            fi
+            return 0
+          }
+          check=$(pick check.sh)
+          [ -n "$check" ] || { echo "pack node-web has no check.sh" >&2; exit 1; }
+          echo "CHECK_SH=$check" >> "$GITHUB_ENV"
       - name: Directory is a plain path inside the repository
         run: |
           [[ $DIRECTORY =~ ^(\.|[A-Za-z0-9_][A-Za-z0-9._/-]*)$ ]] || { echo "bad directory" >&2; exit 1; }
@@ -60,12 +75,12 @@ jobs:
       - name: Lint
         run: |
           cd "$DIRECTORY"
-          bash "$GITHUB_WORKSPACE/core/stacks/node-web/check.sh" lint
+          bash "$CHECK_SH" lint
       - name: Test
         run: |
           cd "$DIRECTORY"
-          bash "$GITHUB_WORKSPACE/core/stacks/node-web/check.sh" test
+          bash "$CHECK_SH" test
       - name: Build
         run: |
           cd "$DIRECTORY"
-          bash "$GITHUB_WORKSPACE/core/stacks/node-web/check.sh" build
+          bash "$CHECK_SH" build

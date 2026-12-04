@@ -10,23 +10,26 @@ step() {
   shift
   if ! "$@" > "$log" 2>&1; then
     echo "FAIL $label"
-    tail -n 30 "$log"
+    tail -n "${TAIL:-30}" "$log"
     exit 1
   fi
 }
 
 unformatted() {
-  local files
-  files=$(gofmt -l .) || return 1
-  [ -z "$files" ] || {
-    printf '%s\n' "$files"
+  local diff
+  diff=$(gofmt -d . 2>&1) || {
+    printf '%s\n' "$diff"
+    return 1
+  }
+  [ -z "$diff" ] || {
+    printf '%s\n' "$diff"
     return 1
   }
 }
 
 case $check in
   test)
-    step "gofmt" unformatted
+    TAIL=60 step "gofmt" unformatted
     step "go vet" go vet ./...
     step "go test" go test ./...
     echo "ok go test"
