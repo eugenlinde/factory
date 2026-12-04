@@ -27,6 +27,7 @@ jobs:
       - run: bash factory/test/queue.sh
       - run: bash factory/test/config.sh
       - run: bash factory/test/check.sh
+      - run: bash factory/test/secrets.sh
 
   packs:
     runs-on: ubuntu-latest

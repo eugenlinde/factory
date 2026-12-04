@@ -8,6 +8,10 @@ on:
         required: false
         type: string
         default: ''
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Passed on to the spec agent; its value comes from the environment factory
+        required: false
 
 permissions: {}
 

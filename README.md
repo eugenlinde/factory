@@ -114,6 +114,10 @@ rounds, estimated cost).
    `FACTORY_ENABLED` set to `true`; optionally `FACTORY_MODEL_SPEC`,
    `FACTORY_MODEL_IMPLEMENT`, `FACTORY_MODEL_REVIEW` and `FACTORY_AUTHORS`.
    Under Actions → General, allow GitHub Actions to create pull requests.
+   The callers of `spec`, `implement` and `review` pass the token on with
+   `secrets: CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}`
+   (see `example/.github/workflows/`); without it the agent's job sees no
+   token.
 5. Install the Claude GitHub App on the repository (the agents commit
    through it, so their commits are signed and start CI).
 6. Create the labels once: `factory/labels.sh --repo OWNER/NAME` from a
@@ -343,7 +347,7 @@ Forgejo Actions largely accepts.
 shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* stacks/*/check.sh
 bash factory/test/run.sh && bash factory/test/review.sh && bash factory/test/implement.sh \
   && bash factory/test/spec.sh && bash factory/test/queue.sh && bash factory/test/config.sh \
-  && bash factory/test/check.sh
+  && bash factory/test/check.sh && bash factory/test/secrets.sh
 bash factory/test/packs.sh go          # needs Go
 bash factory/test/packs.sh node-web    # needs Node and corepack
 ```
