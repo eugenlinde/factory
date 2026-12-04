@@ -1,0 +1,9 @@
+- `any`, `@ts-ignore` or unchecked casts that hide a real type.
+- Components with untyped or loosely typed props.
+- Fetching, subscriptions or other side effects in the render body instead of a hook or module outside render.
+- Missing loading, empty or error state for a request.
+- Inputs without a label, buttons or links without an accessible name, clickable `div`s.
+- Tests that assert on implementation details (state, class names, internals) instead of user-visible behaviour.
+- Tests that cover only the happy path, or no new tests for new behaviour.
+- Lists without stable keys; state derived from props and stored again.
+- Dependencies added where the platform or an existing dependency would do.

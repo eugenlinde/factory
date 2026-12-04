@@ -38,3 +38,9 @@ jobs:
           go-version: '1.27'
           cache: false
       - run: bash factory/test/packs.sh go
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: corepack enable
+      - run: bash factory/test/packs.sh node-web

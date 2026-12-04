@@ -1,0 +1,10 @@
+- Type every component's props. No `any`; use `unknown` and narrow it.
+- Components render; data fetching and side effects live in hooks or modules outside render, never in the render body.
+- Keep state as close as possible to where it is used. Derive values instead of storing them.
+- Every interactive element has an accessible name: a `<label>` for inputs, text or `aria-label` for buttons. Use semantic elements before `div` with handlers.
+- Handle loading, empty and error states of every request, not only success.
+- Tests drive the UI like a user and assert on what is visible: roles, labels and text, not component internals or CSS classes.
+- Tests include the failure and empty cases, not only the happy path.
+- Add a dependency only when the platform and existing dependencies cannot do the job.
+- Run lint, test and build before finishing; all three must pass.
+- No comments in code.

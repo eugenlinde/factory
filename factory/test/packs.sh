@@ -23,6 +23,9 @@ check() {
   fi
 }
 
+fail_label="test"
+[ "$pack" = go ] && fail_label="go test"
+
 script="$ROOT/stacks/$pack/check.sh"
 [ -f "$script" ] && [ -f "$ROOT/stacks/$pack/pack.conf" ] || {
   echo "no pack: $pack" >&2
@@ -39,9 +42,12 @@ run_check() {
 
 checks=$(sed -n 's/^checks=//p' "$ROOT/stacks/$pack/pack.conf")
 read -r -a names <<< "$checks"
-for name in "${names[@]}"; do
-  run_check "$ROOT/stacks/$pack/fixture/pass" "$name" > /dev/null
-  check "$pack:$name passes on fixture/pass" 0 "$?"
+for fixture in "$ROOT/stacks/$pack/fixture"/pass*; do
+  [ -d "$fixture" ] || continue
+  for name in "${names[@]}"; do
+    run_check "$fixture" "$name" > /dev/null
+    check "$pack:$name passes on fixture/$(basename "$fixture")" 0 "$?"
+  done
 done
 
 out=$(run_check "$ROOT/stacks/$pack/fixture/fail" test)
@@ -50,8 +56,8 @@ failed=0
 [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && failed=1
 check "$pack:test fails on fixture/fail" 1 "$failed"
 said=0
-grep -q '^FAIL go test$' <<< "$out" && said=1
-check "$pack:test failure comes from the go test step" 1 "$said"
+grep -qx "FAIL $fail_label" <<< "$out" && said=1
+check "$pack:test failure is labelled FAIL $fail_label" 1 "$said"
 
 for fixture in "$ROOT/stacks/$pack/fixture"/main-*; do
   [ -d "$fixture" ] || continue
