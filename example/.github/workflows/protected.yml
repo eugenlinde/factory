@@ -13,4 +13,4 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-    uses: eugenlinde/factory/.github/workflows/protected.yml@v0.1.0
+    uses: eugenlinde/factory/.github/workflows/protected.yml@v0.2.0

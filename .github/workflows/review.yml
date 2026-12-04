@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: eugenlinde/factory
-          ref: v0.1.0
+          ref: v0.2.0
           path: core
           persist-credentials: false
 
@@ -128,7 +128,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: eugenlinde/factory
-          ref: v0.1.0
+          ref: v0.2.0
           path: core
           persist-credentials: false
 
@@ -289,7 +289,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: eugenlinde/factory
-          ref: v0.1.0
+          ref: v0.2.0
           path: core
           persist-credentials: false
 
@@ -348,7 +348,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: eugenlinde/factory
-          ref: v0.1.0
+          ref: v0.2.0
           path: core
           persist-credentials: false
 
@@ -440,7 +440,7 @@ jobs:
       pull-requests: write
       issues: write
       id-token: write
-    uses: eugenlinde/factory/.github/workflows/agent.yml@v0.1.0
+    uses: eugenlinde/factory/.github/workflows/agent.yml@v0.2.0
     with:
       role: fix
       number: ${{ needs.gate.outputs.issue }}
