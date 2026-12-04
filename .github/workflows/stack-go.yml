@@ -50,7 +50,7 @@ jobs:
             if [ -f "$override" ]; then
               [ -s "$override" ] && echo "$override"
             else
-              echo "$RUNNER_TEMP/core/stacks/go/$1"
+              [ -s "$RUNNER_TEMP/core/stacks/go/$1" ] && echo "$RUNNER_TEMP/core/stacks/go/$1"
             fi
             return 0
           }
