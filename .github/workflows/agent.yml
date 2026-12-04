@@ -118,10 +118,11 @@ jobs:
           . core/factory/config.sh
           factory_stacks > /dev/null
           versions=$(FACTORY_WORKSPACE="$PWD/project" bash core/factory/tools.sh)
-          printf '%s\n' \
-            '#!/usr/bin/env bash' \
-            "exec env FACTORY_CORE=$RUNNER_TEMP/core FACTORY_CONFIG=$RUNNER_TEMP/project-factory/config FACTORY_WORKSPACE=$GITHUB_WORKSPACE $RUNNER_TEMP/core/factory/check.sh \"\$@\"" \
-            > "$RUNNER_TEMP/factory-check"
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'exec env FACTORY_CORE=%q FACTORY_CONFIG=%q FACTORY_WORKSPACE=%q %q "$@"\n' \
+              "$RUNNER_TEMP/core" "$RUNNER_TEMP/project-factory/config" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/core/factory/check.sh"
+          } > "$RUNNER_TEMP/factory-check"
           sudo install -m 755 "$RUNNER_TEMP/factory-check" /usr/local/bin/factory-check
           tools=""
           for path in $(factory_writable_paths); do
@@ -151,12 +152,14 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.settings.outputs.go }}
+          cache: false
 
       - name: Node, for the agent's own checks
         if: ${{ steps.settings.outputs.node != '' }}
         uses: actions/setup-node@v7
         with:
           node-version: ${{ steps.settings.outputs.node }}
+          package-manager-cache: false
 
       - name: Java, for the agent's own checks
         if: ${{ steps.settings.outputs.java != '' }}
@@ -167,8 +170,10 @@ jobs:
 
       - name: Python, for the agent's own checks
         if: ${{ steps.settings.outputs.python != '' }}
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: 0.13.12
+          enable-cache: false
           python-version: ${{ steps.settings.outputs.python }}
 
       - name: The project's own setup (from main), on this branch
