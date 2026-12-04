@@ -26,3 +26,4 @@ jobs:
       - run: bash factory/test/spec.sh
       - run: bash factory/test/queue.sh
       - run: bash factory/test/config.sh
+      - run: bash factory/test/check.sh
