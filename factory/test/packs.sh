@@ -50,8 +50,18 @@ failed=0
 [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && failed=1
 check "$pack:test fails on fixture/fail" 1 "$failed"
 said=0
-grep -q FAIL <<< "$out" && said=1
-check "$pack:test failure output says FAIL" 1 "$said"
+grep -q '^FAIL go test$' <<< "$out" && said=1
+check "$pack:test failure comes from the go test step" 1 "$said"
+
+for fixture in "$ROOT/stacks/$pack/fixture"/main-*; do
+  [ -d "$fixture" ] || continue
+  before=$(cd "$fixture" && find . | sort)
+  run_check "$fixture" build > /dev/null
+  status=$?
+  after=$(cd "$fixture" && find . | sort)
+  check "$pack:build in $(basename "$fixture") exits 0" 0 "$status"
+  check "$pack:build in $(basename "$fixture") leaves no files" "$before" "$after"
+done
 
 run_check "$ROOT/stacks/$pack/fixture/pass" nope > /dev/null 2>&1
 check "$pack unknown check exits 2" 2 "$?"

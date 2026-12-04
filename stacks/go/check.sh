@@ -32,7 +32,7 @@ case $check in
     echo "ok go test"
     ;;
   build)
-    step "go build" go build ./...
+    step "go build" go build -o /dev/null ./...
     echo "ok go build"
     ;;
   *)

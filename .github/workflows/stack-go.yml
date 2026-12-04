@@ -42,12 +42,15 @@ jobs:
           ref: v0.1.0
           path: core
           persist-credentials: false
+      - name: Directory is a plain path inside the repository
+        run: |
+          [[ $DIRECTORY =~ ^(\.|[A-Za-z0-9_][A-Za-z0-9._/-]*)$ ]] || { echo "bad directory" >&2; exit 1; }
+          [[ /$DIRECTORY/ != *"/../"* ]] || { echo "bad directory" >&2; exit 1; }
       - uses: actions/setup-go@v7
         with:
           go-version-file: ${{ inputs.directory }}/go.mod
       - name: Test
         run: |
-          [[ $DIRECTORY =~ ^(\.|[A-Za-z0-9_][A-Za-z0-9._/-]*)$ ]] || { echo "bad directory" >&2; exit 1; }
           cd "$DIRECTORY"
           before="$GITHUB_WORKSPACE/.factory/stacks/go/before.sh"
           if [ "$POSTGRES" = "true" ] && [ -s "$before" ]; then
