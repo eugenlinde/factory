@@ -43,10 +43,93 @@ factory_writable_paths() {
   printf '%s\n' "${paths[*]:-}"
 }
 
+FACTORY_CONFIG_SH_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+factory_core_dir() {
+  local dir=${FACTORY_CORE:-$(dirname "$FACTORY_CONFIG_SH_DIR")}
+  printf '%s\n' "$dir"
+}
+
+factory_stacks() {
+  local entry pack dir core listed=() lines=()
+  core=$(factory_core_dir)
+  read -r -a listed <<< "$(factory_config stacks)"
+  for entry in "${listed[@]:-}"; do
+    [ -n "$entry" ] || continue
+    pack=${entry%%@*}
+    dir=.
+    [[ $entry == *@* ]] && dir=${entry#*@}
+    [[ $pack =~ ^[a-z][a-z0-9-]{0,29}$ ]] || {
+      echo "factory: not a stack name: $pack" >&2
+      return 2
+    }
+    [[ $dir =~ ^(\.|[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*)$ ]] || {
+      echo "factory: not a stack directory: $dir" >&2
+      return 2
+    }
+    [ -f "$core/stacks/$pack/pack.conf" ] || {
+      echo "factory: unknown stack $pack" >&2
+      return 2
+    }
+    lines+=("$pack $dir")
+  done
+  [ "${#lines[@]}" -eq 0 ] || printf '%s\n' "${lines[@]}"
+}
+
+factory_pack_file() {
+  local pack=$1 file=$2 project core
+  [[ $pack =~ ^[a-z][a-z0-9-]{0,29}$ && $file =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || {
+    echo "factory: not a pack file: $pack/$file" >&2
+    return 2
+  }
+  project="$(factory_project_dir)/stacks/$pack/$file"
+  core="$(factory_core_dir)/stacks/$pack/$file"
+  if [ -e "$project" ]; then
+    [ -s "$project" ] && printf '%s\n' "$project"
+  elif [ -f "$core" ]; then
+    printf '%s\n' "$core"
+  fi
+  return 0
+}
+
+factory_checks() {
+  local entry name checks=() packs=() listed=() valid=()
+  read -r -a listed <<< "$(factory_config stacks)"
+  for entry in "${listed[@]:-}"; do
+    packs+=("${entry%%@*}")
+  done
+  read -r -a checks <<< "$(factory_config checks)"
+  for entry in "${checks[@]:-}"; do
+    if [[ $entry =~ ^[a-z0-9-]{1,30}$ ]]; then
+      valid+=("$entry")
+    elif [[ $entry =~ ^([a-z][a-z0-9-]{0,29}):[a-z0-9-]{1,30}$ ]]; then
+      name=${BASH_REMATCH[1]}
+      [[ " ${packs[*]:-} " == *" $name "* ]] && valid+=("$entry")
+    fi
+  done
+  [ "${#valid[@]}" -eq 0 ] || printf '%s\n' "${valid[@]}"
+}
+
 factory_prompt() {
-  local role=$1 core=$2 addon
+  local role=$1 core=$2 addon pack dir file list path
   addon="$(factory_project_dir)/prompts/$role.md"
   cat "$core"
+  case $role in
+    implement | fix) file=implement.md ;;
+    review) file=review.md ;;
+    *) file="" ;;
+  esac
+  if [ -n "$file" ]; then
+    list=$(factory_stacks) || return 2
+    while read -r pack dir; do
+      [ -n "$pack" ] || continue
+      path=$(factory_pack_file "$pack" "$file")
+      if [ -n "$path" ]; then
+        printf '\n## Stack: %s\n\n' "$pack"
+        cat "$path"
+      fi
+    done <<< "$list"
+  fi
   if [ -f "$addon" ]; then
     printf '\n## This project\n\n'
     cat "$addon"
