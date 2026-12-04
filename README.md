@@ -213,10 +213,18 @@ check. For example, a project that tests against Postgres might put this
 in `.factory/stacks/go/before.sh`:
 
 ```bash
-docker run -d --name test-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17-alpine
-until docker exec test-db pg_isready -U postgres; do sleep 1; done
-export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+host=${PGHOST:-localhost}
+if ! (exec 3<>"/dev/tcp/$host/5432") 2> /dev/null; then
+  docker run -d --name test-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17-alpine
+  until docker exec test-db pg_isready -U postgres; do sleep 1; done
+fi
+./migrate.sh "postgres://postgres:postgres@$host:5432/postgres?sslmode=disable"
+export TEST_DATABASE_URL="postgres://postgres:postgres@$host:5432/postgres?sslmode=disable"
 ```
+
+The script starts Postgres only if nothing answers on port 5432, so the
+same file works in CI, where the workflow's Postgres service is used.
+(`./migrate.sh` stands for however your project creates its tables.)
 
 If `before.sh` fails, the check does not run: `factory-check` prints
 `factory: before.sh failed` and the last 30 lines of its output, and
@@ -251,8 +259,9 @@ jobs:
 ```
 
 `stack-go.yml` takes `directory` and `postgres` (starts a Postgres
-service and, if the project has a `.factory/stacks/go/before.sh`, runs
-it first). `stack-node-web.yml` takes `directory` and `node-version`
+service; `before.sh` runs before the test only when `postgres: true` and
+`.factory/stacks/go/before.sh` is non-empty, and it comes from the pull
+request's checkout). `stack-node-web.yml` takes `directory` and `node-version`
 (used only when the folder has no `.nvmrc`). Both check out the pull
 request, set up the toolchain without caching, and run the pack's
 `check.sh`. Your CI workflow must keep the name `CI`.
