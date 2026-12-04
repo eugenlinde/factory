@@ -1,0 +1,10 @@
+- Keep logic out of HTTP handlers: handlers decode, call a function, encode. Logic lives in plain packages that tests call directly.
+- Small packages with one purpose each. No package named util or common.
+- Return errors, never panic for expected failures. Wrap with context: `fmt.Errorf("load user %d: %w", id, err)`.
+- Never ignore an error. Handle it or return it.
+- Pass `context.Context` as the first argument to anything that does I/O, and honour its cancellation.
+- Table-driven tests that include the failure cases, not only the happy path.
+- Run `gofmt -w .` before finishing. `check.sh test` fails on unformatted files.
+- Standard library first. Add a dependency only when the standard library cannot do the job.
+- Build SQL with placeholders, never string concatenation.
+- No comments in code.

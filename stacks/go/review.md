@@ -1,0 +1,9 @@
+- Errors ignored with `_` or not checked at all.
+- Goroutines started with no way to stop or wait for them (leaks), or without `sync.WaitGroup`/`errgroup`.
+- SQL built by string concatenation or `fmt.Sprintf` instead of placeholders.
+- I/O calls that take no `context.Context`, or ignore its cancellation.
+- Errors returned without context, or wrapped with `%v` instead of `%w`.
+- Business logic inside HTTP handlers.
+- Tests that cover only the happy path, or no new tests for new behaviour.
+- Shared state without synchronisation; loop variables captured by goroutines.
+- Dependencies added where the standard library would do.
