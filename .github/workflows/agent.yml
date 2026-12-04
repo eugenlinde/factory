@@ -108,28 +108,35 @@ jobs:
         id: settings
         run: |
           set -f
-          cp -R core/factory "$RUNNER_TEMP/factory"
+          mkdir "$RUNNER_TEMP/core"
+          cp -R core/factory "$RUNNER_TEMP/core/factory"
+          if [ -d core/stacks ]; then
+            cp -R core/stacks "$RUNNER_TEMP/core/stacks"
+          fi
           cp -R project/.factory "$RUNNER_TEMP/project-factory"
-          sudo install -m 755 project/.factory/check.sh /usr/local/bin/factory-check
+          export FACTORY_CORE="$PWD/core"
           . core/factory/config.sh
+          factory_stacks > /dev/null
+          versions=$(FACTORY_WORKSPACE="$PWD/project" bash core/factory/tools.sh)
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'exec env FACTORY_CORE=%q FACTORY_CONFIG=%q FACTORY_WORKSPACE=%q %q "$@"\n' \
+              "$RUNNER_TEMP/core" "$RUNNER_TEMP/project-factory/config" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/core/factory/check.sh"
+          } > "$RUNNER_TEMP/factory-check"
+          sudo install -m 755 "$RUNNER_TEMP/factory-check" /usr/local/bin/factory-check
           tools=""
           for path in $(factory_writable_paths); do
             tools+="Edit(./$path**),Write(./$path**),"
           done
-          for check in $(factory_config checks); do
-            [[ $check =~ ^[a-z0-9-]{1,30}$ ]] && tools+="Bash(factory-check $check),"
+          for check in $(factory_checks); do
+            tools+="Bash(factory-check $check),"
           done
-          java=$(factory_config java_version)
-          node=$(factory_config node_version)
           artifacts=$(factory_config agent_artifacts)
-          [[ $java =~ ^[0-9]{1,3}$ ]] || java=""
-          [[ $node =~ ^[0-9]{1,3}$ ]] || node=""
           [[ $artifacts =~ ^[A-Za-z0-9_-][A-Za-z0-9._/-]*$ ]] && [[ ! $artifacts =~ \.\. ]] || artifacts=""
           echo "allowed=${tools}mcp__github_file_ops__commit_files"
           {
             echo "allowed=${tools}mcp__github_file_ops__commit_files"
-            echo "java=$java"
-            echo "node=$node"
+            printf '%s\n' "$versions"
             echo "artifacts=$artifacts"
           } >> "$GITHUB_OUTPUT"
           rm -rf core project
@@ -140,6 +147,20 @@ jobs:
           ref: ${{ inputs.role == 'fix' && inputs.before || inputs.branch }}
           persist-credentials: false
 
+      - name: Go, for the agent's own checks
+        if: ${{ steps.settings.outputs.go != '' }}
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ steps.settings.outputs.go }}
+          cache: false
+
+      - name: Node, for the agent's own checks
+        if: ${{ steps.settings.outputs.node != '' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.settings.outputs.node }}
+          package-manager-cache: false
+
       - name: Java, for the agent's own checks
         if: ${{ steps.settings.outputs.java != '' }}
         uses: actions/setup-java@v6
@@ -147,11 +168,13 @@ jobs:
           distribution: temurin
           java-version: ${{ steps.settings.outputs.java }}
 
-      - name: Node, for the agent's own checks
-        if: ${{ steps.settings.outputs.node != '' }}
-        uses: actions/setup-node@v7
+      - name: Python, for the agent's own checks
+        if: ${{ steps.settings.outputs.python != '' }}
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          node-version: ${{ steps.settings.outputs.node }}
+          version: 0.13.12
+          enable-cache: false
+          python-version: ${{ steps.settings.outputs.python }}
 
       - name: The project's own setup (from main), on this branch
         continue-on-error: true
@@ -205,7 +228,7 @@ jobs:
           if [ "$AGENT_OUTCOME" = "success" ]; then
             outcome=success
           fi
-          numbers=$(factory/implement/run-numbers.sh "${EXECUTION_FILE:-none}" | grep -E '^(turns|seconds|cost|denials|tools)=[A-Za-z0-9_.,]*$')
+          numbers=$(core/factory/implement/run-numbers.sh "${EXECUTION_FILE:-none}" | grep -E '^(turns|seconds|cost|denials|tools)=[A-Za-z0-9_.,]*$')
           echo "outcome=$outcome"
           printf '%s\n' "$numbers"
           {

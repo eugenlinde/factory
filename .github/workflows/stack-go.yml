@@ -1,0 +1,80 @@
+name: Stack go
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        type: string
+        required: true
+      postgres:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: ${{ inputs.postgres && 'postgres:17-alpine' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      DIRECTORY: ${{ inputs.directory }}
+      POSTGRES: ${{ inputs.postgres }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The factory's go pack, at the version the project pinned
+        uses: actions/checkout@v7
+        with:
+          repository: eugenlinde/factory
+          ref: v0.1.0
+          path: core
+          persist-credentials: false
+      - name: Move the core out of the project's tree and pick the pack files
+        run: |
+          mv core "$RUNNER_TEMP/core"
+          pick() {
+            local override="$GITHUB_WORKSPACE/.factory/stacks/go/$1"
+            if [ -f "$override" ]; then
+              [ -s "$override" ] && echo "$override"
+            else
+              [ -s "$RUNNER_TEMP/core/stacks/go/$1" ] && echo "$RUNNER_TEMP/core/stacks/go/$1"
+            fi
+            return 0
+          }
+          check=$(pick check.sh)
+          [ -n "$check" ] || { echo "pack go has no check.sh" >&2; exit 1; }
+          echo "CHECK_SH=$check" >> "$GITHUB_ENV"
+          echo "BEFORE_SH=$(pick before.sh)" >> "$GITHUB_ENV"
+      - name: Directory is a plain path inside the repository
+        run: |
+          [[ $DIRECTORY =~ ^(\.|[A-Za-z0-9_][A-Za-z0-9._/-]*)$ ]] || { echo "bad directory" >&2; exit 1; }
+          [[ /$DIRECTORY/ != *"/../"* ]] || { echo "bad directory" >&2; exit 1; }
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ inputs.directory }}/go.mod
+          cache: false
+      - name: Test
+        run: |
+          cd "$DIRECTORY"
+          if [ "$POSTGRES" = "true" ] && [ -n "$BEFORE_SH" ]; then
+            # shellcheck source=/dev/null
+            . "$BEFORE_SH"
+          fi
+          bash "$CHECK_SH" test
+      - name: Build
+        run: |
+          cd "$DIRECTORY"
+          bash "$CHECK_SH" build

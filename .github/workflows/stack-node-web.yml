@@ -1,0 +1,86 @@
+name: Stack node-web
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        type: string
+        required: true
+      node-version:
+        type: string
+        default: '22'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DIRECTORY: ${{ inputs.directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The factory's node-web pack, at the version the project pinned
+        uses: actions/checkout@v7
+        with:
+          repository: eugenlinde/factory
+          ref: v0.1.0
+          path: core
+          persist-credentials: false
+      - name: Move the core out of the project's tree and pick the pack files
+        run: |
+          mv core "$RUNNER_TEMP/core"
+          pick() {
+            local override="$GITHUB_WORKSPACE/.factory/stacks/node-web/$1"
+            if [ -f "$override" ]; then
+              [ -s "$override" ] && echo "$override"
+            else
+              echo "$RUNNER_TEMP/core/stacks/node-web/$1"
+            fi
+            return 0
+          }
+          check=$(pick check.sh)
+          [ -n "$check" ] || { echo "pack node-web has no check.sh" >&2; exit 1; }
+          echo "CHECK_SH=$check" >> "$GITHUB_ENV"
+      - name: Directory is a plain path inside the repository
+        run: |
+          [[ $DIRECTORY =~ ^(\.|[A-Za-z0-9_][A-Za-z0-9._/-]*)$ ]] || { echo "bad directory" >&2; exit 1; }
+          [[ /$DIRECTORY/ != *"/../"* ]] || { echo "bad directory" >&2; exit 1; }
+      - name: Node version from .nvmrc, else the input
+        id: node
+        env:
+          INPUT_VERSION: ${{ inputs.node-version }}
+        run: |
+          [[ $INPUT_VERSION =~ ^[0-9][0-9A-Za-z._-]{0,19}$ ]] || { echo "bad node-version" >&2; exit 1; }
+          if [ -f "$DIRECTORY/.nvmrc" ]; then
+            echo "file=$DIRECTORY/.nvmrc" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          node-version-file: ${{ steps.node.outputs.file }}
+          package-manager-cache: false
+      - name: Install
+        run: |
+          cd "$DIRECTORY"
+          if [ -f yarn.lock ]; then
+            corepack enable
+            yarn install --frozen-lockfile
+          else
+            npm ci
+          fi
+      - name: Lint
+        run: |
+          cd "$DIRECTORY"
+          bash "$CHECK_SH" lint
+      - name: Test
+        run: |
+          cd "$DIRECTORY"
+          bash "$CHECK_SH" test
+      - name: Build
+        run: |
+          cd "$DIRECTORY"
+          bash "$CHECK_SH" build

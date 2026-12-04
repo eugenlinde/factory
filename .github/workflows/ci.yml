@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/*
+      - run: shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* stacks/*/check.sh
       - run: bash pins.sh
       - run: bash factory/test/run.sh
       - run: bash factory/test/review.sh
@@ -26,3 +26,21 @@ jobs:
       - run: bash factory/test/spec.sh
       - run: bash factory/test/queue.sh
       - run: bash factory/test/config.sh
+      - run: bash factory/test/check.sh
+
+  packs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          cache: false
+      - run: bash factory/test/packs.sh go
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: corepack enable
+      - run: bash factory/test/packs.sh node-web

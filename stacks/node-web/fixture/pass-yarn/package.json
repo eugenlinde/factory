@@ -1,0 +1,10 @@
+{
+  "name": "fixture-pass-yarn",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "lint": "node -e \"if(!(/^yarn/.test(process.env.npm_config_user_agent||'')))process.exit(1);console.log('lint ok')\"",
+    "test": "node -e \"if(!(/^yarn/.test(process.env.npm_config_user_agent||'')))process.exit(1);console.log('test ok')\"",
+    "build": "node -e \"if(!(/^yarn/.test(process.env.npm_config_user_agent||'')))process.exit(1);console.log('build ok')\""
+  }
+}
