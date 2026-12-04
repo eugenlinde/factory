@@ -84,7 +84,7 @@ factory_pack_file() {
   }
   project="$(factory_project_dir)/stacks/$pack/$file"
   core="$(factory_core_dir)/stacks/$pack/$file"
-  if [ -e "$project" ]; then
+  if [ -f "$project" ]; then
     [ -s "$project" ] && printf '%s\n' "$project"
   elif [ -f "$core" ]; then
     printf '%s\n' "$core"
@@ -113,14 +113,17 @@ factory_checks() {
 factory_prompt() {
   local role=$1 core=$2 addon pack dir file list path
   addon="$(factory_project_dir)/prompts/$role.md"
-  cat "$core"
   case $role in
     implement | fix) file=implement.md ;;
     review) file=review.md ;;
     *) file="" ;;
   esac
+  list=""
   if [ -n "$file" ]; then
     list=$(factory_stacks) || return 2
+  fi
+  cat "$core"
+  if [ -n "$file" ]; then
     while read -r pack dir; do
       [ -n "$pack" ] || continue
       path=$(factory_pack_file "$pack" "$file")
