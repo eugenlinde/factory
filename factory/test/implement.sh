@@ -342,6 +342,22 @@ expect_output "open=12 14"
 if [ -e "$CASE_DIR/out/prompt.md" ]; then fail "a prompt was written"; fi
 end
 
+begin "the line holds two, whatever the config once said"
+printf '%s\n' 'writable_paths=src/' > "$CASE_DIR/config"
+issue
+factory_prs 12 14
+FACTORY_CONFIG="$CASE_DIR/config" check_issue
+expect_output "reason=full"
+end
+
+begin "a config with a removed key stops the check before the forge is called"
+printf '%s\n' 'writable_paths=src/' 'protected_paths=^infra/' > "$CASE_DIR/config"
+issue
+FACTORY_CONFIG="$CASE_DIR/config" check_issue
+expect_status 2
+expect_no_calls
+end
+
 begin "one open factory pull request leaves a free slot"
 issue
 factory_prs 12

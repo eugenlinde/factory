@@ -1,2 +1,1 @@
-open_limit=2
 writable_paths=src/ frontend/src/ frontend/e2e/ http/ docs/

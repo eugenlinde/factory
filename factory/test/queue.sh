@@ -710,6 +710,16 @@ expect_no_log "/dispatches"
 expect_no_label_change
 end
 
+begin "an old open_limit in the config stops the queue before the forge is called"
+printf '%s\n' 'writable_paths=src/' 'open_limit=5' > "$CASE_DIR/config"
+open_prs
+queued 20:OPEN:approved
+FACTORY_CONFIG="$CASE_DIR/config" next
+expect_status 2
+if [ -s "$STUB_LOG" ]; then fail "the forge was called"; fi
+case "$OUTPUT" in *"config key open_limit"*) ;; *) fail "the key is not named" ;; esac
+end
+
 begin "a repository name that is not owner/name is refused"
 run "$QUEUE/next.sh" --repo "o"
 expect_status 2

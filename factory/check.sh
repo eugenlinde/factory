@@ -14,7 +14,7 @@ absolute() {
   printf '%s\n' "$path"
 }
 
-allowed=$(factory_checks)
+allowed=$(factory_checks) || exit 2
 if [[ ! $name =~ ^([a-z][a-z0-9-]{0,29}:)?[a-z0-9-]{1,30}$ ]] || ! grep -qxF -- "$name" <<< "$allowed"; then
   echo "factory: check not allowed: $name" >&2
   exit 2

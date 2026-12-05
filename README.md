@@ -21,7 +21,7 @@ repository.
 | 1 | You | Open an issue: a few lines of what you want. |
 | 2 | Spec agent | Reads the issue and the code. Asks you questions, or writes a spec into the issue with what it assumed, how risky it is and which tests prove it. Label `spec-ready` or `needs-info`. |
 | 3 | You | Read the spec. Comment to change it, or add the label `approved`. |
-| 4 | Implementation agent | Opens a pull request, writes the change and its tests, runs the project's own checks, commits. At most `open_limit` factory pull requests are open at once; the rest wait as `queued`. |
+| 4 | Implementation agent | Opens a pull request, writes the change and its tests, runs the project's own checks, commits. At most two factory pull requests are open at once; the rest wait as `queued`. |
 | 5 | Your CI | Runs as on any pull request. |
 | 6 | Review agent | Reviews the diff against a fixed rubric and posts the findings. Report only. |
 | 7 | Gate (a script, not an agent) | Decides: passed, fix (up to two fix rounds), or `needs-human`. |
@@ -29,8 +29,7 @@ repository.
 | 9 | You | Try the change, merge or close. |
 
 Around it: a queue that starts the next approved issue when a slot frees
-up and rebuilds a factory pull request that conflicts with `main`; a label
-`protected-area` on pull requests that touch paths you name; and a weekly
+up and rebuilds a factory pull request that conflicts with `main`; and a weekly
 table of numbers (pull requests merged, factory share, time to merge, fix
 rounds, estimated cost).
 
@@ -47,7 +46,8 @@ rounds, estimated cost).
   `FACTORY_AUTHORS` (for example the factory's own bot).
 - **Agents write only where the project allows.** The implementation and
   fix agents may edit files only under `writable_paths` and run only
-  `factory-check <name>` for the names in `checks`. After the run a script
+  `factory-check <name>` for the checks of the declared packs and of the
+  project's `check.sh --list`. After the run a script
   reads back what landed on the branch and stops with `needs-human` if any
   file is outside those places, or if the token's value appears in the diff.
 - **Agent output is data.** Specs and reviews come back as JSON checked
@@ -82,22 +82,27 @@ rounds, estimated cost).
    (`implement.yml` is started by the queue by that name). Your CI
    workflow must be called `CI`.
 2. Copy `example/.factory/` and fill it in:
-   - `config` — one `key=value` per line:
+   - `config` — one `key=value` per line, two keys, `#` for a comment:
 
      | Key | Meaning |
      |---|---|
-     | `open_limit` | factory pull requests open at once (1–9, default 2) |
      | `writable_paths` | folders the agents may write, each ending in `/`, separated by spaces |
      | `stacks` | stack packs the project uses, as `pack@directory`, separated by spaces (see Stack packs) |
-     | `checks` | names the agents may run as `factory-check <name>`: `pack:check` for a pack's checks, a plain name for the project's own `check.sh` |
-     | `project_rules` | the rule book the reviewer reads (default `CLAUDE.md`) |
-     | `protected_paths` | an extended regular expression; matching pull requests get `protected-area` |
-     | `go_version`, `node_version`, `java_version`, `python_version` | force a toolchain version for the agent's checks; normally leave out and let the packs decide |
-     | `agent_artifacts` | a folder kept for 7 days after the agent's run (for example screenshots) |
 
-   - `check.sh NAME` — only if you have checks no pack covers (a plain
-     name in `checks`). The example has none: its checks come from the
-     `node-web` pack, so it has no `check.sh`.
+     Any other key stops the factory with an error that names it, so a
+     config written for an older version fails loudly instead of being
+     half read. What used to be configurable is now fixed: two factory
+     pull requests open at once, the reviewer's rule book is `CLAUDE.md`,
+     the agent may run every check of its packs plus the project's own,
+     the folders kept after the agent's run are every `test-results/`
+     (Playwright's default), and the agent runs in a prebuilt image, so
+     there are no tool versions to set.
+
+   - `check.sh` — only if you have checks no pack covers. It must be
+     executable. `check.sh --list` prints its check names, one per line,
+     each made of `a-z`, `0-9` and `-`; `check.sh NAME` runs one. The
+     example has none: its checks come from the `node-web` pack, so it has
+     no `check.sh`.
    - `setup.sh` — installs what the checks need on the agent's machine
      (runs on the branch, from `main`'s copy of the script). Packs do not
      install libraries; the example's runs `npm ci`.
@@ -143,8 +148,8 @@ they were called with, so a project always runs one consistent version.
 ## Stack packs
 
 A stack pack is a folder in this repository, `stacks/<name>/`, that
-knows one kind of project: which checks to run, which tool versions it
-needs, and what the agents should know about writing code in that stack.
+knows one kind of project: which checks to run and what the agents
+should know about writing code in that stack.
 Today there are two: `go` and `node-web` (a web frontend built with npm or
 yarn). A project that uses a pack writes almost nothing of its own.
 
@@ -152,7 +157,7 @@ A pack holds these files:
 
 | File | What it is for |
 |---|---|
-| `pack.conf` | `tools=` (which of go, node, java, python it needs), `<tool>_default=` (the version when nothing else says), `checks=` (the check names it offers; used by the pack's own tests; the project's `checks=` decides what the agent may run) |
+| `pack.conf` | `checks=` (the check names it offers; the agent may run each as `pack:check`, and the pack's own tests run them all) |
 | `check.sh NAME` | runs one check in the project's folder; exit 0 is green. Prints a short summary, and the end of the log when it fails |
 | `implement.md` | rules added to the implementation and fix agents' prompt |
 | `review.md` | rules added to the review agent's prompt |
@@ -165,17 +170,17 @@ In `.factory/config`:
 
 ```
 stacks=go@backend node-web@frontend
-checks=go:test go:build node-web:lint node-web:test node-web:build
 ```
 
 - `pack@directory` says where in the repository that pack's project lives.
   `@.` or no `@` means the repository root. A repository with a Go backend
   and a web frontend lists both. The directory is a plain relative path;
   anything with `..` or odd characters is refused.
-- Pack checks are named `pack:check`. A name only counts if its pack is in
-  `stacks`. The agent runs one as `factory-check go:test`, which goes to the
-  pack's folder and runs the pack's `check.sh test` there. A plain name
-  (`all`, `lint`) still means your own `.factory/check.sh`, run as
+- Pack checks are named `pack:check`; every check in a listed pack's
+  `pack.conf` is allowed. The agent runs one as `factory-check go:test`,
+  which goes to the pack's folder and runs the pack's `check.sh test`
+  there. A plain name (`all`, `e2e`) means your own `.factory/check.sh`,
+  allowed when `check.sh --list` prints it, and run as
   `bash <project>/check.sh NAME`, so it must be a bash script.
 - A pack name the core does not have stops the agent job at once with
   `factory: unknown stack <name>`. It is never skipped quietly.
@@ -197,22 +202,6 @@ order: the core's prompt for that role, then each pack's `implement.md` (or
 then the project's own `.factory/prompts/<role>.md`. Later text is closer to
 the end and so has the last word. The spec agent's prompt gets no pack
 text.
-
-### Tool versions
-
-For each tool (go, node, java, python) the version is the first of these
-that exists:
-
-1. the project's config key: `go_version`, `node_version`, `java_version`,
-   `python_version`;
-2. the version file in the pack's directory: the `go` line of `go.mod`,
-   `.nvmrc`, `.python-version`;
-3. the pack's default in `pack.conf` (`go_default`, `node_default`, ...).
-
-A tool is installed when a listed pack needs it or the project sets its
-version key. A value that is not a plain
-version number (like `22` or `1.27.3`) is dropped, so nothing odd reaches
-a setup step. `factory/tools.sh` does this; run it to see the result.
 
 ### before.sh: preparing the check
 
@@ -344,7 +333,6 @@ What Forgejo does not have, and what the factory does instead:
 | `factory/forge.sh` | the only place that talks to the forge (Forgejo's API) |
 | `factory/config.sh` | reads the project's `.factory/config`, stacks, pack files and prompt add-ons |
 | `factory/check.sh` | `factory-check`: runs a pack's or the project's check |
-| `factory/tools.sh` | decides which tool versions the agent job installs |
 | `stacks/<pack>/` | stack packs (checks, defaults, prompt add-ons, fixtures) |
 | `factory/trust.sh` | who may start an agent |
 | `factory/spec/`, `implement/`, `review/`, `fix/` | one folder per agent: its prompt, its schema, the scripts that prepare its input and check its output |

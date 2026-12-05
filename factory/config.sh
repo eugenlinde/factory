@@ -10,12 +10,32 @@ factory_project_dir() {
   printf '%s\n' "$dir"
 }
 
+factory_config_check() {
+  local file key
+  file=$(factory_config_file)
+  [ -f "$file" ] || return 0
+  while IFS= read -r key; do
+    case $key in
+      writable_paths | stacks) ;;
+      open_limit | checks | project_rules | protected_paths | agent_artifacts | go_version | node_version | java_version | python_version)
+        echo "factory: config key $key is no longer read; remove it from $file" >&2
+        return 2
+        ;;
+      *)
+        echo "factory: unknown config key $key in $file" >&2
+        return 2
+        ;;
+    esac
+  done < <(sed -n 's/^[[:space:]]*\([A-Za-z0-9_]*\)[[:space:]]*=.*/\1/p' "$file")
+}
+
 factory_config() {
   local key=$1 default=${2-} file value
   [[ $key =~ ^[a-z][a-z_]*$ ]] || {
     echo "factory: not a config key: $key" >&2
     return 2
   }
+  factory_config_check || return
   file=$(factory_config_file)
   value=""
   if [ -f "$file" ]; then
@@ -28,15 +48,22 @@ factory_config() {
 }
 
 factory_open_limit() {
-  local limit
-  limit=$(factory_config open_limit 2)
-  [[ $limit =~ ^[1-9]$ ]] || limit=2
-  printf '%s\n' "$limit"
+  factory_config_check || return
+  printf '%s\n' 2
+}
+
+factory_rules_file() {
+  printf '%s\n' CLAUDE.md
+}
+
+factory_artifacts() {
+  printf '%s\n' '**/test-results/'
 }
 
 factory_writable_paths() {
-  local path paths=() listed=()
-  read -r -a listed <<< "$(factory_config writable_paths)"
+  local path value paths=() listed=()
+  value=$(factory_config writable_paths) || return
+  read -r -a listed <<< "$value"
   for path in "${listed[@]:-}"; do
     [[ $path =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/$ ]] && paths+=("$path")
   done
@@ -51,9 +78,10 @@ factory_core_dir() {
 }
 
 factory_stacks() {
-  local entry pack dir core listed=() lines=()
+  local entry pack dir core value listed=() lines=()
   core=$(factory_core_dir)
-  read -r -a listed <<< "$(factory_config stacks)"
+  value=$(factory_config stacks) || return
+  read -r -a listed <<< "$value"
   for entry in "${listed[@]:-}"; do
     [ -n "$entry" ] || continue
     pack=${entry%%@*}
@@ -93,21 +121,33 @@ factory_pack_file() {
 }
 
 factory_checks() {
-  local entry name checks=() packs=() listed=() valid=()
-  read -r -a listed <<< "$(factory_config stacks)"
-  for entry in "${listed[@]:-}"; do
-    packs+=("${entry%%@*}")
-  done
-  read -r -a checks <<< "$(factory_config checks)"
-  for entry in "${checks[@]:-}"; do
-    if [[ $entry =~ ^[a-z0-9-]{1,30}$ ]]; then
-      valid+=("$entry")
-    elif [[ $entry =~ ^([a-z][a-z0-9-]{0,29}):[a-z0-9-]{1,30}$ ]]; then
-      name=${BASH_REMATCH[1]}
-      [[ " ${packs[*]:-} " == *" $name "* ]] && valid+=("$entry")
-    fi
-  done
-  [ "${#valid[@]}" -eq 0 ] || printf '%s\n' "${valid[@]}"
+  local stacks pack dir conf name script listed names=() lines=()
+  stacks=$(factory_stacks) || return
+  while read -r pack dir; do
+    [ -n "$pack" ] || continue
+    conf=$(factory_pack_file "$pack" pack.conf) || return
+    [ -n "$conf" ] || continue
+    read -r -a names <<< "$(sed -n 's/^checks[[:space:]]*=[[:space:]]*//p' "$conf" | tail -n 1)"
+    for name in "${names[@]:-}"; do
+      [[ $name =~ ^[a-z0-9-]{1,30}$ ]] && lines+=("$pack:$name")
+    done
+  done <<< "$stacks"
+  script="$(factory_project_dir)/check.sh"
+  if [ -f "$script" ] && [ -x "$script" ]; then
+    listed=$("$script" --list) || {
+      echo "factory: $script --list failed" >&2
+      return 2
+    }
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      [[ $name =~ ^[a-z0-9-]{1,30}$ ]] || {
+        echo "factory: not a check name from check.sh --list: $name" >&2
+        return 2
+      }
+      lines+=("$name")
+    done <<< "$listed"
+  fi
+  [ "${#lines[@]}" -eq 0 ] || printf '%s\n' "${lines[@]}" | awk '!seen[$0]++'
 }
 
 factory_prompt() {
