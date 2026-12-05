@@ -7,6 +7,12 @@ echo "claude-cwd: $(basename "$PWD")" >> "$STUB_LOG"
 if [ -n "${STUB_CODE_DIR:-}" ]; then
   echo "claude-symlinks: $(find "$STUB_CODE_DIR" -type l | wc -l | tr -d ' ')" >> "$STUB_LOG"
 fi
+if [ -n "${STUB_CLAUDE_STDIN:-}" ]; then
+  echo "claude-stdin: $(head -n 1)" >> "$STUB_LOG"
+fi
+if [ -n "${STUB_CLAUDE_STDERR:-}" ]; then
+  echo "$STUB_CLAUDE_STDERR" >&2
+fi
 count=$(cat "$STUB_CLAUDE_COUNT" 2>/dev/null || echo 0)
 count=$((count + 1))
 echo "$count" > "$STUB_CLAUDE_COUNT"

@@ -930,7 +930,7 @@ agent_run() {
   mkdir -p "$CASE_DIR/code"
   printf 'Build it.\n' > "$CASE_DIR/prompt.md"
   printf '%s\n' 'writable_paths=src/ docs/' 'stacks=go@.' > "$CASE_DIR/config"
-  run env FACTORY_CONFIG="$CASE_DIR/config" FACTORY_CORE="$(dirname "$(dirname "$HERE")")" AGENT_KEEP_ENV="STUB_LOG STUB_CLAUDE_OUTPUTS STUB_CLAUDE_COUNT STUB_CLAUDE_EXIT" \
+  run env FACTORY_CONFIG="$CASE_DIR/config" FACTORY_CORE="$(dirname "$(dirname "$HERE")")" AGENT_KEEP_ENV="STUB_LOG STUB_CLAUDE_OUTPUTS STUB_CLAUDE_COUNT STUB_CLAUDE_EXIT STUB_CLAUDE_STDERR" \
     "$IMPLEMENT/agent.sh" --role "${1:-implement}" --prompt "$CASE_DIR/prompt.md" --code "$CASE_DIR/code" --out "$CASE_DIR/out"
 }
 
@@ -987,6 +987,32 @@ export CLAUDE_CODE_OAUTH_TOKEN=$'claude\nsecret'
 agent_run
 expect_output "outcome=failure"
 expect_no_log "claude-arg"
+end
+
+begin "relative paths from the job's workspace reach the agent: the prompt is its input"
+stream false
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret STUB_CLAUDE_STDIN=1
+mkdir -p "$CASE_DIR/code"
+printf 'Build it.\n' > "$CASE_DIR/prompt.md"
+printf '%s\n' 'writable_paths=src/' 'stacks=go@.' > "$CASE_DIR/config"
+(cd "$CASE_DIR" && run env FACTORY_CONFIG="$CASE_DIR/config" FACTORY_CORE="$(dirname "$(dirname "$HERE")")" AGENT_KEEP_ENV="STUB_LOG STUB_CLAUDE_OUTPUTS STUB_CLAUDE_COUNT STUB_CLAUDE_STDIN" \
+  "$IMPLEMENT/agent.sh" --role implement --prompt prompt.md --code code --out run
+  printf '%s\n' "$OUTPUT" > "$CASE_DIR/output.txt")
+OUTPUT=$(cat "$CASE_DIR/output.txt")
+expect_output "outcome=success"
+expect_log "claude-stdin: Build it."
+if [ ! -s "$CASE_DIR/run/run.jsonl" ]; then fail "the stream was not kept in the relative out folder"; fi
+unset STUB_CLAUDE_STDIN
+end
+
+begin "a failed run shows the CLI's error in the job log, without the token"
+stream true
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR="Error: something broke"
+agent_run
+expect_output "outcome=failure"
+case "$OUTPUT" in *"Error: something broke"*) ;; *) fail "the CLI's error is not in the log" ;; esac
+expect_not_in_output "claude-secret"
+unset STUB_CLAUDE_EXIT STUB_CLAUDE_STDERR
 end
 
 begin "an unknown role is refused"

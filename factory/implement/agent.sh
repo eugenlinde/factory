@@ -39,6 +39,9 @@ done
 allowed=${allowed%,}
 
 mkdir -p "$out"
+prompt=$(cd "$(dirname "$prompt")" && pwd)/$(basename "$prompt")
+code=$(cd "$code" && pwd)
+out=$(cd "$out" && pwd)
 rm -f "$out/run.jsonl"
 : > "$out/run.jsonl"
 
@@ -66,6 +69,13 @@ if [[ ! ${CLAUDE_CODE_OAUTH_TOKEN:-} =~ [[:space:][:cntrl:]] ]]; then
   if [ "$status" -eq 0 ] && [ "$(jq -r '.is_error' <<< "$result")" = false ]; then
     outcome=success
   fi
+fi
+if [ "$outcome" = failure ] && [ -s "$out/stderr.txt" ]; then
+  token=${CLAUDE_CODE_OAUTH_TOKEN:-}
+  while IFS= read -r line; do
+    [ -n "$token" ] && line=${line//"$token"/***}
+    printf '%s\n' "$line" >&2
+  done < <(tail -n 20 "$out/stderr.txt")
 fi
 
 echo "outcome=$outcome"
