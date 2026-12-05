@@ -142,8 +142,10 @@ bot's token), so a project always runs one consistent version.
 A stack pack is a folder in this repository, `stacks/<name>/`, that
 knows one kind of project: which checks to run and what the agents
 should know about writing code in that stack.
-Today there are two: `go` and `node-web` (a web frontend built with npm or
-yarn). A project that uses a pack writes almost nothing of its own.
+Today there are four: `go`, `node-web` (a web frontend built with npm or
+yarn), `expo` (a React Native / Expo app: npm scripts `typecheck`, `lint`,
+`format:check`, `test`) and `python-uv` (a Python project managed by `uv`:
+`ruff check`, `ruff format --check`, `pytest`). A project that uses a pack writes almost nothing of its own.
 
 A pack holds these files:
 
@@ -153,7 +155,7 @@ A pack holds these files:
 | `check.sh NAME` | runs one check in the project's folder; exit 0 is green. Prints a short summary, and the end of the log when it fails |
 | `implement.md` | rules added to the implementation and fix agents' prompt |
 | `review.md` | rules added to the review agent's prompt |
-| `before.sh` | optional, see below. Neither shipped pack has one |
+| `before.sh` | optional, see below. No shipped pack has one |
 | `fixture/` | tiny projects the pack's own tests run against |
 
 ### Using a pack
@@ -301,6 +303,8 @@ bash pins.sh
 for suite in run review implement spec queue config check templates forge patch; do bash factory/test/$suite.sh || break; done
 bash factory/test/packs.sh go          # needs Go
 bash factory/test/packs.sh node-web    # needs Node and corepack
+bash factory/test/packs.sh expo        # needs Node
+bash factory/test/packs.sh python-uv   # needs uv
 ```
 
 `templates.sh` needs `ruby` (to read YAML) and `jq`; `patch.sh` needs `git`.

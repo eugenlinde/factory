@@ -1,0 +1,9 @@
+- Type every component's props. No `any`; use `unknown` and narrow it.
+- Components render; playback, timers, subscriptions and fetches live in hooks or modules, never in the render body. Clean up every listener and timer a hook starts.
+- Keep state as close as possible to where it is used. Derive values instead of storing them.
+- Every touchable element has an accessible label (`accessibilityLabel` or visible text).
+- Handle loading, empty and error states of every request, not only success.
+- Tests use React Native Testing Library and assert on what the user sees (text, labels, roles), not on internals. Include the failure and empty cases.
+- Add a dependency only when the platform and existing dependencies cannot do the job; you cannot change `package.json`, so a change that needs one is not built.
+- Run `factory-check expo:types`, `factory-check expo:lint`, `factory-check expo:format` and `factory-check expo:test` before finishing; all four must pass. A format failure is fixed by formatting the file as Prettier would.
+- No comments in code.

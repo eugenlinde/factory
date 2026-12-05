@@ -1,0 +1,6 @@
+- `any`, `@ts-ignore` or unchecked casts that hide a real type.
+- Side effects in the render body; hooks that start a listener, timer or subscription without cleaning it up.
+- Missing loading, empty or error state for a request.
+- Touchable elements without an accessible label.
+- Tests that assert on implementation details instead of user-visible behaviour; only the happy path; no new tests for new behaviour.
+- Lists without stable keys; state derived from props and stored again.

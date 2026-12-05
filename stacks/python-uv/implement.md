@@ -1,0 +1,7 @@
+- Type-annotate every new function's parameters and return value.
+- Keep request handlers thin: parsing and answering in the handler, the work in plain functions that tests can call directly.
+- Raise specific exceptions and turn them into HTTP errors at the edge; never swallow an exception.
+- Tests use pytest. Test the plain functions directly and the endpoints through the app's test client; include the failure cases. Tests that need a tool that may be missing (ffmpeg) skip when it is missing, as the existing ones do.
+- You cannot change `pyproject.toml` or `uv.lock`, so a change that needs a new dependency is not built.
+- Run `factory-check python-uv:lint`, `factory-check python-uv:format` and `factory-check python-uv:test` before finishing; all three must pass. A format failure is fixed by formatting the file as `ruff format` would.
+- No comments in code.

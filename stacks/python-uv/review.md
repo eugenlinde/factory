@@ -1,0 +1,5 @@
+- New functions without type annotations.
+- Work done inside a request handler that a plain, tested function should do.
+- Swallowed exceptions; bare `except`; errors that reach the client as a 500 instead of a clear status.
+- Blocking work (decoding, analysis) that runs in the event loop of an async handler.
+- Tests that cover only the happy path, or no new tests for new behaviour.

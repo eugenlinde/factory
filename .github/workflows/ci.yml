@@ -47,3 +47,6 @@ jobs:
           package-manager-cache: false
       - run: corepack enable
       - run: bash factory/test/packs.sh node-web
+      - run: bash factory/test/packs.sh expo
+      - uses: astral-sh/setup-uv@v6
+      - run: bash factory/test/packs.sh python-uv
