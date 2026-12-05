@@ -83,7 +83,9 @@ merge, fix rounds, estimated cost).
 2. A bot user `factory` with write access to the repository, and read
    access to the factory's core (a mirror of this repository on your
    Forgejo). Its token is the secret `FACTORY_TOKEN`.
-3. Copy `example/.forgejo/workflows/*.yml` into your repository. Set
+3. The repository's main branch must be called `main`: the factory reads
+   the project's settings from it and opens its pull requests against it.
+   Copy `example/.forgejo/workflows/*.yml` into your repository. Set
    `CORE_REPO` in each to where the core's mirror lives, and `CORE_REF` to
    the version. Your own CI workflow must be called `CI`: the review waits
    for the statuses `CI / <job> (pull_request)`.
