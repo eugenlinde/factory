@@ -20,6 +20,7 @@ jobs:
     if: >-
       ${{
         vars.FACTORY_ENABLED == 'true'
+        && !(github.event.action == 'opened' && startsWith(github.head_ref, 'factory/'))
         && (
           github.event_name == 'workflow_dispatch'
           || github.event.pull_request.head.repo.full_name == github.repository

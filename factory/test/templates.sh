@@ -67,6 +67,9 @@ owner_only() {
 check "the spec agent starts only on the owner's events" true "$(owner_only factory-spec collect)"
 check "a build starts only on the owner's label, or by hand" true "$(owner_only factory-implement prepare)"
 
+skips_start=$(as_json "$TEMPLATES/factory-review.yml" | jq -r '.jobs.which.if | contains("!(github.event.action == '"'"'opened'"'"' && startsWith(github.head_ref, '"'"'factory/'"'"'))")')
+check "the review skips the factory's empty start commit" true "$skips_start"
+
 pinned=$(grep -hoE '^  CORE_REF: v[0-9]+\.[0-9]+\.[0-9]+$' "$TEMPLATES"/*.yml | sort -u | wc -l | tr -d ' ')
 check "every template pins one core version" 1 "$pinned"
 
