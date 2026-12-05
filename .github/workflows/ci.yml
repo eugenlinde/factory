@@ -29,6 +29,7 @@ jobs:
       - run: bash factory/test/check.sh
       - run: bash factory/test/secrets.sh
       - run: bash factory/test/forge.sh
+      - run: bash factory/test/patch.sh
 
   packs:
     runs-on: ubuntu-latest

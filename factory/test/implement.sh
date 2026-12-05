@@ -20,7 +20,7 @@ begin() {
   CASE_DIR="$WORK/$RANDOM$RANDOM"
   mkdir -p "$CASE_DIR/out" "$CASE_DIR/api"
   : > "$CASE_DIR/stub.log"
-  unset FACTORY_AUTHORS GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+  unset FACTORY_AUTHORS GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT
   export STUB_LOG="$CASE_DIR/stub.log" STUB_API_DIR="$CASE_DIR/api"
   export GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
 }
@@ -186,7 +186,8 @@ expect_output "branch=factory/issue-7"
 expect_file_has "$CASE_DIR/out/spec.md" "Steps for one day"
 expect_file_has "$CASE_DIR/out/spec.md" "Add GET /api/steps/{date}."
 expect_file_has "$CASE_DIR/out/prompt.md" "Add GET /api/steps/{date}."
-expect_file_has "$CASE_DIR/out/prompt.md" "commit"
+expect_file_has "$CASE_DIR/out/prompt.md" "collected after your run"
+expect_file_lacks "$CASE_DIR/out/prompt.md" "mcp__"
 expect_file_has "$CASE_DIR/out/title.txt" "Steps for one day"
 end
 
@@ -918,22 +919,115 @@ for NUMBER in "0" "41; id" ""; do
   end
 done
 
+echo "agent.sh"
+
+stream() {
+  printf '%s\n' '{"type":"system","subtype":"init"}' \
+    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":$1,\"num_turns\":3,\"duration_ms\":5000,\"total_cost_usd\":0.1,\"permission_denials\":[]}" > "$CASE_DIR/stream.jsonl"
+  export STUB_CLAUDE_OUTPUTS="$CASE_DIR/stream.jsonl" STUB_CLAUDE_COUNT="$CASE_DIR/claude-count"
+}
+
+agent_run() {
+  mkdir -p "$CASE_DIR/code"
+  printf 'Build it.\n' > "$CASE_DIR/prompt.md"
+  printf '%s\n' 'writable_paths=src/ docs/' 'stacks=go@.' > "$CASE_DIR/config"
+  run env FACTORY_CONFIG="$CASE_DIR/config" FACTORY_CORE="$(dirname "$(dirname "$HERE")")" AGENT_KEEP_ENV="STUB_LOG STUB_CLAUDE_OUTPUTS STUB_CLAUDE_COUNT STUB_CLAUDE_EXIT" \
+    "$IMPLEMENT/agent.sh" --role "${1:-implement}" --prompt "$CASE_DIR/prompt.md" --code "$CASE_DIR/code" --out "$CASE_DIR/out"
+}
+
+begin "the agent runs on the CLI with the role's model, its places and its checks, and nothing more"
+stream false
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret
+agent_run implement
+expect_status 0
+expect_output "outcome=success"
+expect_output "turns=3"
+for ARGUMENT in -p --model claude-sonnet-5-5 --tools Read,Grep,Glob,Edit,Write,Bash \
+  --allowedTools "Edit(./src/**),Write(./src/**),Edit(./docs/**),Write(./docs/**),Bash(factory-check go:test),Bash(factory-check go:build)" \
+  --disallowedTools "Read(./.git/**),Edit(./.git/**),Write(./.git/**)" --permission-mode dontAsk --max-budget-usd 10 \
+  --output-format stream-json --verbose; do
+  if ! grep -qxF -- "claude-arg: $ARGUMENT" "$STUB_LOG"; then fail "argument missing: $ARGUMENT"; fi
+done
+if grep -qE '^claude-arg: (bypassPermissions|acceptEdits|--dangerously-skip-permissions)$' "$STUB_LOG"; then fail "the agent was given a free hand"; fi
+expect_log "claude-cwd: code"
+if ! cmp -s "$CASE_DIR/stream.jsonl" "$CASE_DIR/out/run.jsonl"; then fail "the stream was not kept"; fi
+end
+
+begin "the agent's environment holds the Claude token and no forge token"
+stream false
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret FACTORY_TOKEN=bot-secret GH_TOKEN=gh-secret
+agent_run fix
+ENVIRONMENT=$(sed -n 's/^claude-env: //p' "$STUB_LOG" | head -n 1)
+for NAME in FACTORY_TOKEN GH_TOKEN GITHUB_TOKEN; do
+  case " $ENVIRONMENT " in *" $NAME "*) fail "$NAME reached the agent" ;; esac
+done
+case " $ENVIRONMENT " in *" CLAUDE_CODE_OAUTH_TOKEN "*) ;; *) fail "the Claude token did not reach the agent" ;; esac
+expect_log "claude-arg: claude-sonnet-5-5"
+expect_not_in_output "claude-secret"
+end
+
+begin "a run that reports an error is a failure"
+stream true
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret
+agent_run
+expect_status 0
+expect_output "outcome=failure"
+end
+
+begin "a run that exits non-zero is a failure"
+stream false
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret STUB_CLAUDE_EXIT=1
+agent_run
+expect_output "outcome=failure"
+unset STUB_CLAUDE_EXIT
+end
+
+begin "a token with a line break in it does not start the agent"
+stream false
+export CLAUDE_CODE_OAUTH_TOKEN=$'claude\nsecret'
+agent_run
+expect_output "outcome=failure"
+expect_no_log "claude-arg"
+end
+
+begin "an unknown role is refused"
+stream false
+agent_run boss
+expect_status 2
+expect_no_log "claude-arg"
+end
+
 echo "run-numbers.sh"
 
-begin "the numbers of a run and the tools it called"
-cat > "$CASE_DIR/run.json" <<'JSON'
-[{"type":"system","subtype":"init"},
- {"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Read","input":{}}]}},
- {"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{}},{"type":"tool_use","name":"mcp__github_file_ops__commit_files","input":{}}]}},
- {"type":"result","num_turns":14,"duration_ms":93400,"total_cost_usd":0.4179,"permission_denials":[{"tool_name":"Read"},{"tool_name":"Write"}]}]
+begin "the numbers of a run and the tools it called, from the CLI's stream of events"
+cat > "$CASE_DIR/run.jsonl" <<'JSON'
+{"type":"system","subtype":"init","session_id":"s1","tools":["Read","Grep","Glob","Edit","Write","Bash"],"model":"claude-sonnet-5-5","permissionMode":"dontAsk"}
+{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"x"},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"src/A.java"}}]},"session_id":"s1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"class A {}"}]},"session_id":"s1"}
+{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"src/A.java"}},{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"factory-check go:test"}}]},"session_id":"s1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"},{"type":"tool_result","tool_use_id":"t3","content":"PASS"}]},"session_id":"s1"}
+{"type":"assistant","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"t4","name":"Read","input":{"file_path":"src/B.java"}}]},"session_id":"s1"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":93400,"duration_api_ms":80000,"num_turns":14,"result":"Done.","session_id":"s1","total_cost_usd":0.4179,"usage":{"input_tokens":10,"output_tokens":20},"permission_denials":[{"tool_name":"Bash","tool_use_id":"t9","tool_input":{"command":"git push"}},{"tool_name":"Write","tool_use_id":"t10","tool_input":{"file_path":".github/x"}}]}
 JSON
-run "$IMPLEMENT/run-numbers.sh" "$CASE_DIR/run.json"
+run "$IMPLEMENT/run-numbers.sh" "$CASE_DIR/run.jsonl"
 expect_status 0
 expect_output "turns=14"
 expect_output "seconds=93"
 expect_output "cost=0.42"
 expect_output "denials=2"
-expect_output "tools=Read.2,mcp__github_file_ops__commit_files.1"
+expect_output "tools=Bash_gotest.1,Edit.1,Read.2"
+end
+
+begin "a stream cut short before its result gives zeros but the tools seen"
+head -n 3 > "$CASE_DIR/cut.jsonl" <<'JSON'
+{"type":"system","subtype":"init"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Re
+JSON
+run "$IMPLEMENT/run-numbers.sh" "$CASE_DIR/cut.jsonl"
+expect_status 0
+expect_output "turns=0"
+expect_output "tools=Read.1"
 end
 
 begin "no record of the run gives zeros, not an error"
@@ -947,8 +1041,8 @@ end
 
 begin "a record with junk in it gives zeros and plain tool names"
 cat > "$CASE_DIR/junk.json" <<'JSON'
-[{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bad; $(id)\nname"}]}},
- {"type":"result","num_turns":"many","duration_ms":null,"total_cost_usd":"free","permission_denials":"none"}]
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bad; $(id)\nname"}]}}
+{"type":"result","num_turns":"many","duration_ms":null,"total_cost_usd":"free","permission_denials":"none"}
 JSON
 run "$IMPLEMENT/run-numbers.sh" "$CASE_DIR/junk.json"
 expect_status 0
@@ -1277,6 +1371,8 @@ fix_prompt --findings "$CASE_DIR/answer.json"
 expect_status 0
 expect_output "ready=yes"
 expect_file_has "$CASE_DIR/out/prompt.md" "You are the fix agent"
+expect_file_has "$CASE_DIR/out/prompt.md" "collected after your run"
+expect_file_lacks "$CASE_DIR/out/prompt.md" "mcp__"
 expect_file_has "$CASE_DIR/out/prompt.md" "Add GET /api/steps/{date}."
 expect_file_has "$CASE_DIR/out/prompt.md" "src/main/java/A.java"
 expect_file_has "$CASE_DIR/out/prompt.md" "The new endpoint has no test."

@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+IMPLEMENT=$(dirname "$HERE")/implement
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+PASSED=0
+FAILED=0
+CASE=""
+CASE_OK=1
+STATUS=0
+OUTPUT=""
+BOT="factory <factory@forgejo.invalid>"
+
+begin() {
+  CASE=$1
+  CASE_OK=1
+  CASE_DIR="$WORK/$RANDOM$RANDOM"
+  mkdir -p "$CASE_DIR/out"
+  unset CLAUDE_CODE_OAUTH_TOKEN
+  export FACTORY_CONFIG="$CASE_DIR/config" GITHUB_SERVER_URL="file://$CASE_DIR/server" FACTORY_TOKEN=token-x
+  printf '%s\n' 'writable_paths=src/ docs/' > "$FACTORY_CONFIG"
+  setup_repos
+}
+
+git_as() {
+  git -c user.name=dev -c user.email=dev@example.com -c commit.gpgsign=false "$@"
+}
+
+setup_repos() {
+  local seed="$CASE_DIR/seed"
+  git init -q -b main "$seed"
+  mkdir -p "$seed/src" "$seed/docs" "$seed/infra"
+  printf 'class A {}\n' > "$seed/src/A.java"
+  printf 'old\n' > "$seed/src/Old.java"
+  printf 'notes\n' > "$seed/docs/a.md"
+  printf 'deploy\n' > "$seed/infra/deploy.sh"
+  printf 'test-results/\n' > "$seed/.gitignore"
+  git -C "$seed" add -A
+  git_as -C "$seed" commit -q -m first
+  BASE=$(git -C "$seed" rev-parse HEAD)
+  git init -q --bare "$CASE_DIR/server/owner/repo.git"
+  git -C "$seed" push -q "$CASE_DIR/server/owner/repo.git" "HEAD:refs/heads/factory/issue-7"
+  git clone -q --branch factory/issue-7 "$CASE_DIR/server/owner/repo.git" "$CASE_DIR/agent"
+  git clone -q --branch factory/issue-7 "$CASE_DIR/server/owner/repo.git" "$CASE_DIR/trusted"
+}
+
+run() {
+  OUTPUT=$("$@" 2>&1)
+  STATUS=$?
+}
+
+fail() {
+  CASE_OK=0
+  echo "  FAIL [$CASE] $1"
+}
+
+end() {
+  if [ "$CASE_OK" -eq 1 ]; then
+    PASSED=$((PASSED + 1))
+    echo "  ok   $CASE"
+  else
+    FAILED=$((FAILED + 1))
+    printf '%s\n' "$OUTPUT" | while IFS= read -r line; do echo "       | $line"; done
+  fi
+}
+
+expect_status() {
+  if [ "$STATUS" -ne "$1" ]; then fail "exit status $STATUS, expected $1"; fi
+}
+
+expect_output() {
+  if ! printf '%s\n' "$OUTPUT" | grep -qxF -- "$1"; then fail "expected output line: $1"; fi
+}
+
+expect_not_in_output() {
+  case "$OUTPUT" in
+    *"$1"*) fail "output must not contain: $1" ;;
+  esac
+}
+
+expect_refused() {
+  expect_output "result=refused"
+  if ! grep -qxF -- "$1" "$CASE_DIR/out/refused.txt" 2> /dev/null; then fail "refused.txt lacks: $1"; fi
+  expect_nothing_pushed
+}
+
+expect_nothing_pushed() {
+  if [ "$(git -C "$CASE_DIR/server/owner/repo.git" rev-parse refs/heads/factory/issue-7)" != "$BASE" ]; then fail "the branch moved"; fi
+}
+
+make_patch() {
+  run "$IMPLEMENT/make-patch.sh" --code "$CASE_DIR/agent" --base "$BASE" --out "$CASE_DIR/work.patch"
+}
+
+apply_patch() {
+  run "$IMPLEMENT/apply-patch.sh" --repo owner/repo --issue 7 --role "${1:-implement}" --base "$BASE" \
+    --patch "$CASE_DIR/work.patch" --code "$CASE_DIR/trusted" --out "$CASE_DIR/out"
+}
+
+work() {
+  make_patch
+  apply_patch "$@"
+}
+
+echo "make-patch.sh"
+
+begin "edits and new files are in the patch, ignored files are not"
+printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"
+printf 'class B {}\n' > "$CASE_DIR/agent/src/B.java"
+mkdir -p "$CASE_DIR/agent/test-results"
+printf 'shot\n' > "$CASE_DIR/agent/test-results/a.png"
+make_patch
+expect_status 0
+expect_output "result=ok"
+expect_output "files=2"
+if ! grep -q '^+class B {}$' "$CASE_DIR/work.patch"; then fail "the new file is missing"; fi
+if grep -q 'test-results' "$CASE_DIR/work.patch"; then fail "an ignored file is in the patch"; fi
+end
+
+begin "no change is an empty patch"
+make_patch
+expect_status 0
+expect_output "result=empty"
+expect_output "files=0"
+end
+
+begin "the Claude token in the work removes the patch and is not repeated"
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret-value
+printf 'String key = "claude-secret-value";\n' > "$CASE_DIR/agent/src/K.java"
+make_patch
+expect_status 0
+expect_output "result=token"
+expect_not_in_output "claude-secret-value"
+if [ -e "$CASE_DIR/work.patch" ]; then fail "the patch was kept"; fi
+end
+
+begin "a base that is not a commit id is refused"
+run "$IMPLEMENT/make-patch.sh" --code "$CASE_DIR/agent" --base main --out "$CASE_DIR/work.patch"
+expect_status 2
+end
+
+echo "apply-patch.sh"
+
+begin "work inside the writable places is committed by the factory and pushed"
+printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"
+printf 'class B {}\n' > "$CASE_DIR/agent/src/B.java"
+rm "$CASE_DIR/agent/src/Old.java"
+work
+expect_status 0
+expect_output "result=ok"
+expect_output "files=3"
+pushed=$(git -C "$CASE_DIR/server/owner/repo.git" log -1 --format='%P|%an <%ae>|%cn <%ce>|%s' refs/heads/factory/issue-7)
+if [ "$pushed" != "$BASE|$BOT|$BOT|factory: implementation agent's work on issue 7" ]; then fail "pushed: $pushed"; fi
+if [ "$(git -C "$CASE_DIR/server/owner/repo.git" show refs/heads/factory/issue-7:src/B.java)" != "class B {}" ]; then fail "the new file did not land"; fi
+end
+
+begin "a fix is named as the fix agent's work"
+printf 'class A { int y; }\n' > "$CASE_DIR/agent/src/A.java"
+work fix
+expect_output "result=ok"
+if [ "$(git -C "$CASE_DIR/server/owner/repo.git" log -1 --format=%s refs/heads/factory/issue-7)" != "factory: fix agent's work on issue 7" ]; then fail "wrong message"; fi
+end
+
+begin "a file outside the writable places is refused"
+printf 'evil\n' > "$CASE_DIR/agent/infra/deploy.sh"
+printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"
+work
+expect_status 0
+expect_refused "infra/deploy.sh (outside the writable places)"
+if grep -q 'src/A.java' "$CASE_DIR/out/refused.txt"; then fail "an allowed file was listed"; fi
+end
+
+for FORBIDDEN in .forgejo/workflows/x.yml .github/workflows/x.yml .factory/config src/.forgejo/workflows/x.yml src/.github/x.yml src/.factory/check.sh src/CLAUDE.md docs/.claude/settings.json src/.git/config; do
+  begin "a forbidden place is refused: $FORBIDDEN"
+  mkdir -p "$(dirname "$CASE_DIR/agent/$FORBIDDEN")"
+  printf 'x\n' > "$CASE_DIR/agent/$FORBIDDEN"
+  git -C "$CASE_DIR/agent" add -f "$FORBIDDEN" 2> /dev/null
+  work
+  if [ "$FORBIDDEN" = src/.git/config ]; then
+    case "$OUTPUT" in *"result=ok"*) fail "a .git path was applied" ;; esac
+    expect_nothing_pushed
+  else
+    expect_refused "$FORBIDDEN (outside the writable places)"
+  fi
+  end
+done
+
+begin "a symbolic link is refused"
+ln -s ../infra/deploy.sh "$CASE_DIR/agent/src/link"
+work
+expect_refused "src/link (a symbolic link)"
+end
+
+begin "a mode change is refused"
+chmod +x "$CASE_DIR/agent/src/A.java"
+work
+expect_refused "src/A.java (a mode change)"
+end
+
+begin "a new executable file is refused"
+printf '#!/bin/sh\n' > "$CASE_DIR/agent/src/run.sh"
+chmod +x "$CASE_DIR/agent/src/run.sh"
+work
+expect_refused "src/run.sh (a mode change)"
+end
+
+begin "deleting a file outside the writable places is refused"
+rm "$CASE_DIR/agent/infra/deploy.sh"
+work
+expect_refused "infra/deploy.sh (outside the writable places)"
+end
+
+begin "moving a file out of a forbidden place is refused"
+git -C "$CASE_DIR/agent" mv infra/deploy.sh src/deploy.sh
+work
+expect_refused "infra/deploy.sh (outside the writable places)"
+end
+
+begin "a binary file over 1 MB is refused"
+head -c 1100000 /dev/zero > "$CASE_DIR/agent/src/big.bin"
+work
+expect_refused "src/big.bin (a binary file over 1 MB)"
+end
+
+begin "a small binary file is applied"
+head -c 1000 /dev/zero > "$CASE_DIR/agent/src/small.bin"
+work
+expect_output "result=ok"
+end
+
+begin "a large text file is applied"
+seq 1 200000 > "$CASE_DIR/agent/src/numbers.txt"
+work
+expect_output "result=ok"
+end
+
+begin "an empty patch commits nothing"
+work
+expect_status 0
+expect_output "result=empty"
+expect_nothing_pushed
+end
+
+begin "a branch that moved since the agent started is not touched"
+printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"
+make_patch
+printf 'z\n' > "$CASE_DIR/trusted/docs/z.md"
+git -C "$CASE_DIR/trusted" add -A
+git_as -C "$CASE_DIR/trusted" commit -q -m other
+apply_patch
+expect_status 0
+expect_output "result=moved"
+expect_nothing_pushed
+end
+
+begin "a patch that does not apply fails"
+printf 'not a patch\n' > "$CASE_DIR/work.patch"
+apply_patch
+expect_status 0
+expect_output "result=failed"
+expect_nothing_pushed
+end
+
+begin "a push that is refused fails"
+printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"
+make_patch
+rm -rf "$CASE_DIR/server"
+apply_patch
+expect_output "result=failed"
+end
+
+for ARGS in "--issue 07" "--role boss" "--base main" "--repo owner"; do
+  begin "refused argument: $ARGS"
+  touch "$CASE_DIR/work.patch"
+  # shellcheck disable=SC2086
+  run "$IMPLEMENT/apply-patch.sh" --repo owner/repo --issue 7 --role implement --base "$BASE" \
+    --patch "$CASE_DIR/work.patch" --code "$CASE_DIR/trusted" --out "$CASE_DIR/out" ${ARGS%% *} "${ARGS#* }"
+  expect_status 2
+  end
+done
+
+echo
+echo "$PASSED passed, $FAILED failed"
+[ "$FAILED" -eq 0 ]

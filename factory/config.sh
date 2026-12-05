@@ -56,6 +56,17 @@ factory_rules_file() {
   printf '%s\n' CLAUDE.md
 }
 
+factory_model() {
+  case $1 in
+    implement | fix) printf '%s\n' claude-sonnet-5-5 ;;
+    review | spec) printf '%s\n' claude-fable-5-2 ;;
+    *)
+      echo "factory: no model for the role $1" >&2
+      return 2
+      ;;
+  esac
+}
+
 factory_artifacts() {
   printf '%s\n' '**/test-results/'
 }

@@ -350,7 +350,7 @@ What Forgejo does not have, and what the factory does instead:
 shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* stacks/*/check.sh
 bash factory/test/run.sh && bash factory/test/review.sh && bash factory/test/implement.sh \
   && bash factory/test/spec.sh && bash factory/test/queue.sh && bash factory/test/config.sh \
-  && bash factory/test/check.sh && bash factory/test/secrets.sh && bash factory/test/forge.sh
+  && bash factory/test/check.sh && bash factory/test/secrets.sh && bash factory/test/forge.sh && bash factory/test/patch.sh
 bash factory/test/packs.sh go          # needs Go
 bash factory/test/packs.sh node-web    # needs Node and corepack
 ```
