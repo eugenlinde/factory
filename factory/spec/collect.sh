@@ -83,7 +83,7 @@ if [ "$event" = opened ] && [[ $(printf '%s' "$body" | sed '/^[[:space:]]*$/d' |
   no written-by-hand
 fi
 
-runs=$(jq --arg mark "$MARK" '[.comments[]? | select((.author.login // "") == "github-actions" or (.author.login // "") == "github-actions[bot]") | select((.body // "") | contains($mark))] | length' <<< "$json")
+runs=$(jq --arg mark "$MARK" --arg bot "$(forge_bot_name)" '[.comments[]? | select((.author.login // "") == $bot) | select((.body // "") | contains($mark))] | length' <<< "$json")
 run=$((runs + 1))
 [ "$runs" -lt "$MAX_RUNS" ] || stop limit "$run"
 
@@ -111,11 +111,11 @@ fi
   cat "$out/original.md"
 } > "$out/work/inputs/issue.md"
 
-jq -r --arg owner "$(lower "$owner")" --arg mark "$MARK" '
+jq -r --arg owner "$(lower "$owner")" --arg mark "$MARK" --arg bot "$(forge_bot_name)" '
   [.comments[]?
     | (.author.login // "") as $login
     | if ($login | ascii_downcase) == $owner then {who: "The developer", body: (.body // "")}
-      elif ($login == "github-actions" or $login == "github-actions[bot]") and ((.body // "") | contains($mark)) then {who: "The spec agent", body: ((.body // "") | gsub($mark; ""))}
+      elif $login == $bot and ((.body // "") | contains($mark)) then {who: "The spec agent", body: ((.body // "") | gsub($mark; ""))}
       else empty end]
   | .[-20:]
   | if length == 0 then "(no comments yet)"
