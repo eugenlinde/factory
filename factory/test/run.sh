@@ -787,8 +787,8 @@ for label in approved factory building review-round-1 review-round-2 review-roun
     fail "label $label not updated"
   fi
 done
-if [ "$(grep -c '^curl GET /repos/o/r/labels?limit=50&page=1$' "$STUB_LOG")" -ne 15 ]; then fail "expected 15 label lookups"; fi
-if [ "$(wc -l < "$STUB_LOG")" -ne 30 ]; then fail "expected 30 calls"; fi
+if [ "$(grep -c '^curl GET /repos/o/r/labels?limit=50&page=1$' "$STUB_LOG")" -ne 17 ]; then fail "expected 17 label lookups"; fi
+if [ "$(wc -l < "$STUB_LOG")" -ne 34 ]; then fail "expected 34 calls"; fi
 end
 
 begin "labels_missing_created"
