@@ -157,6 +157,16 @@ if [ "$pushed" != "$BASE|$BOT|$BOT|factory: implementation agent's work on issue
 if [ "$(git -C "$CASE_DIR/server/owner/repo.git" show refs/heads/factory/issue-7:src/B.java)" != "class B {}" ]; then fail "the new file did not land"; fi
 end
 
+begin "relative paths from the job's workspace work, as the workflows pass them"
+printf 'class B {}\n' > "$CASE_DIR/agent/src/B.java"
+OUTPUT=$(cd "$CASE_DIR" && PATH="$HERE/stubs:$PATH" "$IMPLEMENT/make-patch.sh" --code agent --base "$BASE" --out work.patch 2>&1)
+expect_output "result=ok"
+OUTPUT=$(cd "$CASE_DIR" && PATH="$HERE/stubs:$PATH" "$IMPLEMENT/apply-patch.sh" --repo owner/repo --issue 7 --role implement --base "$BASE" \
+  --patch work.patch --code trusted --out out 2>&1)
+expect_output "result=ok"
+if [ "$(git -C "$CASE_DIR/server/owner/repo.git" show refs/heads/factory/issue-7:src/B.java 2> /dev/null)" != "class B {}" ]; then fail "the new file did not land"; fi
+end
+
 begin "a fix is named as the fix agent's work"
 printf 'class A { int y; }\n' > "$CASE_DIR/agent/src/A.java"
 work fix

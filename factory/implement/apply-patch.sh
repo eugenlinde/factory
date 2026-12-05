@@ -41,6 +41,7 @@ esac
 writable=$(factory_writable_paths) || exit 2
 
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 refused="$out/refused.txt"
 : > "$refused"
 files=0
@@ -112,6 +113,8 @@ judge() {
   fi
 }
 
+code=$(cd "$code" 2> /dev/null && pwd) || result moved
+[ ! -f "$patch" ] || patch=$(cd "$(dirname "$patch")" && pwd)/$(basename "$patch")
 [ "$(git -C "$code" rev-parse HEAD 2> /dev/null)" = "$base" ] || result moved
 [ -s "$patch" ] || result empty
 git -C "$code" apply --index --binary "$patch" > "$out/apply.txt" 2>&1 || result failed
