@@ -76,7 +76,10 @@ merge, fix rounds, estimated cost).
 
 1. A runner with the label `agent`, running the job image (Node, jq, git,
    the `claude` CLI and whatever your checks need; no Docker socket).
-   Every factory job runs there.
+   Every factory job runs there except the review's `which`, which waits
+   for CI and so runs on a second runner labelled `host` in the same job
+   image (it runs only the core and main's settings, never pull request
+   code). One runner for both would wait for CI that cannot start.
 2. A bot user `factory` with write access to the repository, and read
    access to the factory's core (a mirror of this repository on your
    Forgejo). Its token is the secret `FACTORY_TOKEN`.

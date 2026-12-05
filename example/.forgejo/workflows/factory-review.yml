@@ -25,11 +25,14 @@ jobs:
           || github.event.pull_request.head.repo.full_name == github.repository
         )
       }}
-    runs-on: agent
-    timeout-minutes: 50
+    runs-on: host
+    container:
+      image: factory-job:latest
+    timeout-minutes: 28
     env:
       FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
       FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+      FACTORY_WAIT_TRIES: "50"
     outputs:
       number: ${{ steps.pr.outputs.number }}
       head: ${{ steps.pr.outputs.head }}

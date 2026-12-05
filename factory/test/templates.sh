@@ -34,8 +34,11 @@ lint() {
   jq -r '
     def claude: [.steps[]?.run // "" | test("agent\\.sh|run-spec\\.sh|run-review\\.sh|(^|[^a-z_-])claude ")] | any;
     (if (.env // {} | tostring | test("FACTORY_TOKEN|CLAUDE_CODE_OAUTH_TOKEN")) then "a token for every job" else empty end),
+    ((.on // .["true"] // {}) | if type == "object" then has("pull_request") else tostring | test("pull_request($|[^_])") end) as $pr_file |
     (.jobs // {} | to_entries[] | .key as $job | .value |
-      (if .["runs-on"] != "agent" then "\($job): runs on \(.["runs-on"])" else empty end),
+      (if .["runs-on"] == "agent" then empty
+       elif .["runs-on"] == "host" and ($pr_file | not) and (claude | not) and ((.container.image // .container // "") == "factory-job:latest") then empty
+       else "\($job): runs on \(.["runs-on"])" end),
       (if ((.if // "") | tostring | contains("vars.FACTORY_ENABLED == '\''true'\''") | not) then "\($job): not switched by FACTORY_ENABLED" else empty end),
       (if claude and (tostring | contains("FACTORY_TOKEN")) then "\($job): the agent sees FACTORY_TOKEN" else empty end),
       (if (claude | not) and (tostring | contains("CLAUDE_CODE_OAUTH_TOKEN")) then "\($job): the Claude token outside an agent" else empty end),
@@ -77,6 +80,44 @@ check "another runner is caught" "a: runs on ubuntu-latest" "$(bad runner "jobs:
   a:
     if: \${{ vars.FACTORY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
+    steps:
+$GOOD_STEP")"
+check "a trusted job on host, in a workflow that never runs a pull request's own file, passes" "" "$(bad host "on:
+  pull_request_target:
+jobs:
+  a:
+    if: \${{ vars.FACTORY_ENABLED == 'true' }}
+    runs-on: host
+    container:
+      image: factory-job:latest
+    steps:
+$GOOD_STEP")"
+check "a job on host in a workflow a pull request can change is caught" "a: runs on host" "$(bad hostpr "on:
+  pull_request:
+jobs:
+  a:
+    if: \${{ vars.FACTORY_ENABLED == 'true' }}
+    runs-on: host
+    container:
+      image: factory-job:latest
+    steps:
+$GOOD_STEP")"
+check "an agent on host is caught" "a: runs on host" "$(bad hostagent "on:
+  pull_request_target:
+jobs:
+  a:
+    if: \${{ vars.FACTORY_ENABLED == 'true' }}
+    runs-on: host
+    container:
+      image: factory-job:latest
+    steps:
+      - run: claude -p x")"
+check "a job on host without the job image is caught" "a: runs on host" "$(bad hostimage "on:
+  pull_request_target:
+jobs:
+  a:
+    if: \${{ vars.FACTORY_ENABLED == 'true' }}
+    runs-on: host
     steps:
 $GOOD_STEP")"
 check "a job without the switch is caught" "a: not switched by FACTORY_ENABLED" "$(bad switch "jobs:
