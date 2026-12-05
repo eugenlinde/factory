@@ -372,6 +372,13 @@ forge forge_run_first_failed_job o/r 55
 expect_output ""
 end
 
+begin "labels.sh creates every label the factory sets"
+created=$(sed -nE 's/^label ([a-z0-9-]+) .*/\1/p' "$HERE/../labels.sh" | sort)
+used=$(sort "$HERE/labels.txt")
+missing=$(comm -13 <(printf '%s\n' "$created") <(printf '%s\n' "$used") | paste -sd ' ' -)
+[ -z "$missing" ] || fail "labels.sh does not create: $missing"
+end
+
 echo
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
