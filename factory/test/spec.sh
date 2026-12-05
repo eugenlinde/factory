@@ -18,9 +18,10 @@ begin() {
   CASE=$1
   CASE_OK=1
   CASE_DIR="$WORK/$RANDOM$RANDOM"
-  mkdir -p "$CASE_DIR/out" "$CASE_DIR/code" "$CASE_DIR/work/inputs" "$CASE_DIR/result"
+  mkdir -p "$CASE_DIR/out" "$CASE_DIR/code" "$CASE_DIR/work/inputs" "$CASE_DIR/result" "$CASE_DIR/api"
   : > "$CASE_DIR/stub.log"
-  unset STUB_ISSUE_JSON STUB_GH_FAIL_ON STUB_GH_DIR STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+  export STUB_API_DIR="$CASE_DIR/api" GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
+  unset STUB_ISSUE_JSON STUB_API_FAIL_ON STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN
   export STUB_LOG="$CASE_DIR/stub.log" STUB_CLAUDE_COUNT="$CASE_DIR/claude-count"
   export SPEC_KEEP_ENV="STUB_LOG STUB_CLAUDE_COUNT STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR"
 }
@@ -91,14 +92,50 @@ ORIGINAL_END='<!-- factory-original:end -->'
 MARK='<!-- factory-spec -->'
 
 comment() {
-  jq -cn --arg login "$1" --arg body "$2" --arg at "${3:-2026-11-26T10:00:00Z}" '{author: {login: $login}, body: $body, createdAt: $at}'
+  jq -cn --arg login "$1" --arg body "$2" --arg at "${3:-2026-11-26T10:00:00Z}" '{user: {login: $login}, body: $body, created_at: $at}'
 }
+
+COMMENTS_KEY="GET__repos_ownerone_app_issues_60_comments_limit_50_page_1"
 
 issue_json() {
   local body=$1 labels=${2:-} author=${3:-ownerone} state=${4:-OPEN} comments=${5:-[]} kind=${6:-issues}
-  jq -cn --arg body "$body" --arg labels "$labels" --arg author "$author" --arg state "$state" --argjson comments "$comments" --arg kind "$kind" \
-    '{number: 60, url: ("https://github.com/ownerone/app/" + $kind + "/60"), state: $state, title: "Steps goal", body: $body, author: {login: $author},
-      labels: ($labels | split(",") | map(select(. != "")) | map({name: .})), comments: $comments}'
+  printf '%s\n' "$comments" > "$STUB_API_DIR/$COMMENTS_KEY"
+  jq -cn --arg body "$body" --arg labels "$labels" --arg author "$author" --arg state "$state" --arg kind "$kind" \
+    '{number: 60, html_url: ("https://forge.test/ownerone/app/" + $kind + "/60"), state: ($state | ascii_downcase), title: "Steps goal", body: $body, user: {login: $author},
+      labels: ($labels | split(",") | map(select(. != "")) | map({name: .}))}'
+}
+
+label_id() {
+  grep -nxF -- "$1" "$HERE/labels.txt" | cut -d: -f1
+}
+
+expect_label_added() {
+  if ! grep '^curl POST /repos/ownerone/app/issues/60/labels ' "$STUB_LOG" | cut -d' ' -f4- | jq -e --argjson id "$(label_id "$1")" '.labels | index($id)' > /dev/null 2>&1; then
+    fail "label not added: $1"
+  fi
+}
+
+expect_label_not_added() {
+  if grep '^curl POST /repos/ownerone/app/issues/60/labels ' "$STUB_LOG" | cut -d' ' -f4- | jq -e --argjson id "$(label_id "$1")" '.labels | index($id)' > /dev/null 2>&1; then
+    fail "label added: $1"
+  fi
+}
+
+expect_label_removed() {
+  expect_log_line "curl DELETE /repos/ownerone/app/issues/60/labels/$(label_id "$1")"
+}
+
+expect_label_kept() {
+  expect_no_log "curl DELETE /repos/ownerone/app/issues/60/labels/$(label_id "$1")"
+}
+
+expect_body_written() {
+  expect_log_line "curl PATCH /repos/ownerone/app/issues/60 $(jq -Rsc '{body: .}' < "$CASE_DIR/result/body.md")"
+}
+
+expect_no_edit() {
+  expect_no_log "curl PATCH /repos/ownerone/app/issues/60"
+  expect_no_log "/repos/ownerone/app/issues/60/labels"
 }
 
 marks() {
@@ -268,7 +305,7 @@ expect_file_has "$CASE_DIR/out/work/inputs/issue.md" "I want a daily steps goal.
 expect_file_has "$CASE_DIR/out/original.md" "I want a daily steps goal."
 expect_file_has "$CASE_DIR/out/work/inputs/current-spec.md" "none yet"
 expect_file_has "$CASE_DIR/out/work/inputs/conversation.md" "no comments yet"
-expect_log "gh issue view 60 --repo ownerone/app"
+expect_log "curl GET /repos/ownerone/app/issues/60"
 end
 
 begin "the owner's name is compared without case"
@@ -285,11 +322,11 @@ collect comment stranger
 expect_status 0
 expect_output "act=no"
 expect_output "reason=not-owner"
-expect_no_log "gh issue view"
+expect_no_log "GET /repos/ownerone/app/issues/60"
 end
 
 begin "an issue that cannot be read is not collected"
-export STUB_GH_FAIL_ON="issue view"
+export STUB_API_FAIL_ON="GET /repos/ownerone/app/issues/60"
 collect opened
 expect_output "act=no"
 expect_output "reason=unreadable"
@@ -312,7 +349,7 @@ end
 
 begin "an answer without an address is not collected"
 export STUB_ISSUE_JSON
-STUB_ISSUE_JSON=$(issue_json "goal" | jq -c 'del(.url)')
+STUB_ISSUE_JSON=$(issue_json "goal" | jq -c 'del(.html_url)')
 collect dispatch
 expect_output "act=no"
 expect_output "reason=pull-request"
@@ -519,10 +556,10 @@ STUB_ISSUE_JSON=$(issue_json "goal" "spec-ready")
 write --reply "$(reply_file "$QUESTIONS")" --original "$(original_file)"
 expect_status 0
 expect_output "written=questions"
-expect_log "gh issue comment 60 --repo ownerone/app --body-file"
-expect_log "--add-label needs-info"
-expect_log "--remove-label spec-ready"
-expect_no_log "--body-file $CASE_DIR/result/body.md"
+expect_log "curl POST /repos/ownerone/app/issues/60/comments "
+expect_label_added needs-info
+expect_label_removed spec-ready
+expect_no_log "curl PATCH /repos/ownerone/app/issues/60"
 expect_file_has "$CASE_DIR/result/comment.md" "$MARK"
 expect_file_has "$CASE_DIR/result/comment.md" "1. Per day or per week?"
 expect_file_has "$CASE_DIR/result/comment.md" "2. Shown where?"
@@ -535,11 +572,11 @@ STUB_ISSUE_JSON=$(issue_json "goal" "needs-info,bug")
 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file $'Line one.\n\nLine `two`.')"
 expect_status 0
 expect_output "written=spec"
-expect_log "gh issue edit 60 --repo ownerone/app --body-file $CASE_DIR/result/body.md"
-expect_log "--add-label spec-ready"
-expect_log "--add-label enhancement"
-expect_log "--remove-label needs-info"
-expect_log "--remove-label bug"
+expect_body_written
+expect_label_added spec-ready
+expect_label_added enhancement
+expect_label_removed needs-info
+expect_label_removed bug
 BODY="$CASE_DIR/result/body.md"
 if [ "$(head -n 1 "$BODY")" != "**Decision needed:** add \`approved\` to build it, or comment what to change" ]; then fail "the body does not open with the decision"; fi
 expect_file_has "$BODY" "**What:** A daily steps goal on the dashboard"
@@ -580,8 +617,8 @@ STUB_ISSUE_JSON=$(issue_json "goal" "needs-info")
 write --reply "$(reply_file "$(reply_with '.assumed = ["goal 8,000", "range 1–100,000", "no history"]')")" --original "$(original_file)"
 expect_status 0
 expect_output "written=spec"
-expect_log "--add-label spec-ready"
-expect_log "--remove-label needs-info"
+expect_label_added spec-ready
+expect_label_removed needs-info
 expect_file_has "$CASE_DIR/result/body.md" "**Assumed:** goal 8,000 · range 1–100,000 · no history"
 if [ "$(head -n 1 "$CASE_DIR/result/body.md")" != "**Decision needed:** add \`approved\` to build it, or comment what to change" ]; then fail "a ready spec asks to confirm"; fi
 end
@@ -592,11 +629,11 @@ STUB_ISSUE_JSON=$(issue_json "goal" "spec-ready")
 write --reply "$(reply_file "$(reply_with '.assumed = ["goal 8,000", "range 1–100,000", "no history", "others do not see it"]')")" --original "$(original_file)"
 expect_status 0
 expect_output "written=confirm"
-expect_log "gh issue edit 60 --repo ownerone/app --body-file $CASE_DIR/result/body.md"
-expect_log "--add-label needs-info"
-expect_log "--remove-label spec-ready"
-expect_log "--add-label enhancement"
-expect_no_log "--add-label spec-ready"
+expect_body_written
+expect_label_added needs-info
+expect_label_removed spec-ready
+expect_label_added enhancement
+expect_label_not_added spec-ready
 BODY="$CASE_DIR/result/body.md"
 expect_file_has "$BODY" "**Assumed:** goal 8,000 · range 1–100,000 · no history · others do not see it"
 if [ "$(head -n 1 "$BODY")" = "**Decision needed:** add \`approved\` to build it, or comment what to change" ]; then fail "a spec that waits does not say so first"; fi
@@ -617,8 +654,8 @@ STUB_ISSUE_JSON=$(issue_json "goal" "")
 write --reply "$(reply_file "$(reply_with '.workaround = "Strength sets are left out; reading them needs Garmin'"'"'s library"')")" --original "$(original_file)"
 expect_status 0
 expect_output "written=confirm"
-expect_log "--add-label needs-info"
-expect_no_log "--add-label spec-ready"
+expect_label_added needs-info
+expect_label_not_added spec-ready
 expect_file_has "$CASE_DIR/result/body.md" "**Workaround:** Strength sets are left out; reading them needs Garmin's library"
 expect_file_has "$CASE_DIR/result/body.md" "**Assumed:** nothing"
 expect_file_has "$CASE_DIR/result/comment.md" "Strength sets are left out; reading them needs Garmin's library"
@@ -632,9 +669,9 @@ export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "spec-ready,enhancement")
 write --reply "$(reply_file "$(reply_with '.type = "bug" | .workaround = "Strength sets are left out"')")" --original "$(original_file)"
 expect_output "written=confirm"
-expect_log "--add-label bug"
-expect_log "--remove-label enhancement"
-expect_log "--remove-label spec-ready"
+expect_label_added bug
+expect_label_removed enhancement
+expect_label_removed spec-ready
 end
 
 begin "many assumptions and a workaround are both in the comment"
@@ -651,16 +688,16 @@ begin "a bug spec is labelled bug and loses enhancement"
 export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "spec-ready,enhancement")
 write --reply "$(reply_file "$(reply_with '.type = "bug"')")" --original "$(original_file)"
-expect_log "--add-label bug"
-expect_log "--remove-label enhancement"
-expect_no_log "--remove-label spec-ready"
+expect_label_added bug
+expect_label_removed enhancement
+expect_label_kept spec-ready
 end
 
 begin "labels that are not there are not removed"
 export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "")
 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file)"
-expect_no_log "--remove-label"
+expect_no_log "curl DELETE"
 end
 
 begin "the original text survives a write and a collect unchanged"
@@ -682,9 +719,9 @@ export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "needs-info")
 write --reply "$(reply_file "$OUT_OF_REACH")" --original "$(original_file)"
 expect_output "written=out-of-reach"
-expect_log "--add-label needs-human"
-expect_log "--remove-label needs-info"
-expect_no_log "--body-file $CASE_DIR/result/body.md"
+expect_label_added needs-human
+expect_label_removed needs-info
+expect_no_log "curl PATCH /repos/ownerone/app/issues/60"
 expect_file_has "$CASE_DIR/result/comment.md" "build.gradle"
 expect_file_has "$CASE_DIR/result/comment.md" "$MARK"
 end
@@ -696,9 +733,9 @@ for STOP in limit too-long failed unreadable; do
   write --stop "$STOP"
   expect_status 0
   expect_output "written=stop"
-  expect_log "--add-label needs-human"
-  expect_no_log "--remove-label"
-  expect_no_log "--body-file $CASE_DIR/result/body.md"
+  expect_label_added needs-human
+  expect_no_log "curl DELETE"
+  expect_no_log "curl PATCH /repos/ownerone/app/issues/60"
   expect_file_has "$CASE_DIR/result/comment.md" "$MARK"
   end
 done
@@ -730,8 +767,8 @@ STUB_ISSUE_JSON=$(issue_json "goal, with a line added from the phone" "")
 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file "goal")" --body-sha "$(printf '%s' "goal" | shasum -a 256 | cut -d' ' -f1)"
 expect_status 0
 expect_output "written=changed"
-expect_no_log "--body-file $CASE_DIR/result/body.md"
-expect_log "--add-label needs-info"
+expect_no_log "curl PATCH /repos/ownerone/app/issues/60"
+expect_label_added needs-info
 expect_file_has "$CASE_DIR/result/comment.md" "$MARK"
 expect_file_has "$CASE_DIR/result/comment.md" "changed while"
 end
@@ -742,8 +779,8 @@ STUB_ISSUE_JSON=$(issue_json "edited spec text" "spec-ready")
 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file "goal")" --body-sha "$(printf '%s' "old spec text" | shasum -a 256 | cut -d' ' -f1)"
 expect_status 0
 expect_output "written=changed"
-expect_no_log "gh issue edit"
-expect_log "gh issue comment 60"
+expect_no_edit
+expect_log "curl POST /repos/ownerone/app/issues/60/comments "
 end
 
 begin "a pull request is never written"
@@ -751,8 +788,8 @@ export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "" ownerone OPEN "[]" pull)
 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file)"
 expect_output "written=no"
-expect_no_log "gh issue edit"
-expect_no_log "gh issue comment"
+expect_no_edit
+expect_no_log "/comments "
 end
 
 begin "an unchanged body is written"
@@ -779,8 +816,8 @@ for LABEL in approved building needs-human; do
   write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file)"
   expect_status 0
   expect_output "written=no"
-  expect_no_log "gh issue edit"
-  expect_no_log "gh issue comment"
+  expect_no_edit
+  expect_no_log "/comments "
   end
 done
 
@@ -789,7 +826,7 @@ export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "" ownerone CLOSED)
 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file)"
 expect_output "written=no"
-expect_no_log "gh issue edit"
+expect_no_edit
 end
 
 begin "a reply that breaks the rules is not written"
@@ -797,12 +834,12 @@ export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "")
 write --reply "$(reply_file "$(reply_with '.what = ""')")" --original "$(original_file)"
 expect_status 1
-expect_no_log "gh issue edit"
-expect_no_log "gh issue comment"
+expect_no_edit
+expect_no_log "/comments "
 end
 
 begin "a failed edit fails the write"
-export STUB_ISSUE_JSON STUB_GH_FAIL_ON="issue edit"
+export STUB_ISSUE_JSON STUB_API_FAIL_ON="PATCH /repos/ownerone/app/issues/60"
 STUB_ISSUE_JSON=$(issue_json "goal" "")
 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file)"
 expect_status 1
@@ -827,7 +864,7 @@ export STUB_ISSUE_JSON
 STUB_ISSUE_JSON=$(issue_json "goal" "")
 RUN_NUMBER=6 write --reply "$(reply_file "$SPEC_REPLY")" --original "$(original_file)"
 expect_status 2
-expect_no_log "gh issue"
+expect_no_log "/issues/60"
 end
 
 begin "a stop before any agent ran shows no run numbers"
@@ -877,6 +914,7 @@ expect_log_line "claude-cwd: work"
 expect_log "claude-arg: You are the spec agent of this repository's software factory."
 ENVIRONMENT=$(sed -n 's/^claude-env: //p' "$STUB_LOG" | head -n 1)
 case " $ENVIRONMENT " in *" GH_TOKEN "*) fail "GH_TOKEN reached the spec agent" ;; esac
+case " $ENVIRONMENT " in *" FACTORY_TOKEN "*) fail "FACTORY_TOKEN reached the spec agent" ;; esac
 end
 
 begin "two unreadable replies are unreadable"

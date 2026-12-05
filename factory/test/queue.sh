@@ -18,9 +18,10 @@ begin() {
   CASE=$1
   CASE_OK=1
   CASE_DIR="$WORK/$RANDOM$RANDOM"
-  mkdir -p "$CASE_DIR/gh/args"
+  mkdir -p "$CASE_DIR/api"
   : > "$CASE_DIR/stub.log"
-  export STUB_LOG="$CASE_DIR/stub.log" STUB_GH_DIR="$CASE_DIR/gh" FACTORY_WAIT_SECONDS=0
+  export STUB_LOG="$CASE_DIR/stub.log" STUB_API_DIR="$CASE_DIR/api" FACTORY_WAIT_SECONDS=0
+  export GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
 }
 
 run() {
@@ -72,13 +73,42 @@ expect_order() {
   if [ -z "$first" ] || [ -z "$second" ] || [ "$first" -ge "$second" ]; then fail "expected '$1' before '$2'"; fi
 }
 
+key() {
+  printf '%s/%s' "$STUB_API_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+}
+
 answer() {
-  printf '%s\n' "$2" > "$STUB_GH_DIR/args/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+  printf '%s\n' "$2" > "$(key "$1")"
+}
+
+expect_no_label_change() {
+  if grep -qE '^curl (DELETE|POST) /repos/o/r/issues/[0-9]+/labels' "$STUB_LOG"; then fail "a label was changed"; fi
+}
+
+label_id() {
+  grep -nxF -- "$1" "$HERE/labels.txt" | cut -d: -f1
+}
+
+label_off() {
+  echo "curl DELETE /repos/o/r/issues/$1/labels/$(label_id "$2")"
+}
+
+labels_on() {
+  local number=$1 name ids=""
+  shift
+  for name in "$@"; do
+    ids+="${ids:+,}$(label_id "$name")"
+  done
+  echo "curl POST /repos/o/r/issues/$number/labels {\"labels\":[$ids]}"
+}
+
+comment_call() {
+  echo "curl POST /repos/o/r/issues/$1/comments $(jq -cn --arg body "$2" '{body: $body}')"
 }
 
 answers() {
   local key n=0 text
-  key="$STUB_GH_DIR/args/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+  key=$(key "$1")
   shift
   for text in "$@"; do
     n=$((n + 1))
@@ -88,18 +118,18 @@ answers() {
 
 fails() {
   local key
-  key="$STUB_GH_DIR/args/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+  key=$(key "$1")
   : > "$key"
-  echo 1 > "$key.exit"
+  echo 22 > "$key.exit"
 }
 
-PULLS="api --paginate repos/o/r/pulls?state=open&per_page=100"
+PULLS="GET /repos/o/r/pulls?state=open&limit=50&page=1"
 
 pr() {
   local number=$1
   local labels=${2:-factory,review-round-1} branch=${3:-factory/issue-$((number - 5))} fork=${4:-false}
   jq -cn --argjson number "$number" --arg labels "$labels" --arg branch "$branch" --argjson fork "$fork" \
-    '{number: $number, head: {ref: $branch, repo: {full_name: (if $fork then "other/r" else "o/r" end)}}, labels: ($labels | split(",") | map(select(. != "") | {name: .}))}'
+    '{number: $number, head: {ref: $branch, repo: {full_name: (if $fork then "other/r" else "o/r" end)}}, base: {repo: {full_name: "o/r"}}, labels: ($labels | split(",") | map(select(. != "") | {name: .}))}'
 }
 
 prs() {
@@ -109,7 +139,8 @@ prs() {
 view() {
   local state=$1 mergeable=$2 labels=${3:-factory,review-round-1}
   jq -cn --arg state "$state" --arg mergeable "$mergeable" --arg labels "$labels" \
-    '{state: $state, mergeable: $mergeable, labels: ($labels | split(",") | map(select(. != "") | {name: .}))}'
+    '{number: 12, state: (if $state == "OPEN" then "open" else "closed" end), merged: false,
+      mergeable: ({MERGEABLE: true, CONFLICTING: false}[$mergeable]), labels: ($labels | split(",") | map(select(. != "") | {name: .}))}'
 }
 
 mergeable() {
@@ -118,35 +149,38 @@ mergeable() {
   for answer in "$@"; do
     list+=("$(view OPEN "$answer")")
   done
-  answers "pr view $number --repo o/r --json state,mergeable,labels" "${list[@]}"
+  answers "GET /repos/o/r/pulls/$number" "${list[@]}"
 }
 
 commit() {
-  local author=$1 verified=${2:-true} parents=${3:-1}
-  jq -cn --arg author "$author" --argjson verified "$verified" --argjson parents "$parents" \
-    '{author: (if $author == "" then null else {login: $author} end), commit: {verification: {verified: $verified}}, parents: [range($parents) | {sha: "x"}]}'
+  local email=$1 parents=${2:-1}
+  jq -cn --arg email "$email" --argjson parents "$parents" \
+    '{commit: {author: (if $email == "" then {} else {name: "x", email: $email} end)}, parents: [range($parents) | {sha: "x"}]}'
 }
 
 commits() {
   local number=$1
   shift
-  answer "api --paginate repos/o/r/pulls/$number/commits" "$(jq -cs . <<< "$(printf '%s\n' "$@")")"
+  answer "GET /repos/o/r/pulls/$number/commits?verification=false&files=false&limit=50&page=1" "$(jq -cs . <<< "$(printf '%s\n' "$@")")"
 }
 
 labels_of_issue() {
   local issue=$1 labels=${2:-}
-  answer "issue view $issue --repo o/r --json labels" "$(jq -cn --arg labels "$labels" '{labels: ($labels | split(",") | map(select(. != "") | {name: .}))}')"
+  answer "GET /repos/o/r/issues/$issue" "$(jq -cn --arg labels "$labels" '{number: 1, state: "open", labels: ($labels | split(",") | map(select(. != "") | {name: .}))}')"
 }
 
 app_only() {
-  commits "$1" "$(commit github-actions[bot])" "$(commit claude[bot])"
+  commits "$1" "$(commit factory@forgejo.invalid)" "$(commit factory@forgejo.invalid)"
 }
 
 conflicts() {
   run "$QUEUE/conflicts.sh" --repo o/r "$@"
 }
 
-CLOSE_12="gh pr close 12 --repo o/r --comment Closed: in conflict with \`main\`. The issue is built again from its spec on the current \`main\`; this pull request keeps the diff and every review."
+CLOSE_12_TEXT="$(comment_call 12 "Closed: in conflict with \`main\`. The issue is built again from its spec on the current \`main\`; this pull request keeps the diff and every review.")"
+CLOSE_12='curl PATCH /repos/o/r/pulls/12 {"state":"closed"}'
+PR_VIEW_12="curl GET /repos/o/r/pulls/12"
+REQUEUE_7="$(labels_on 7 attempt-2 queued)"
 
 echo "conflicts.sh"
 
@@ -156,9 +190,9 @@ mergeable 12 MERGEABLE
 conflicts
 expect_status 0
 expect_output "pr=12 result=mergeable"
-expect_no_log "pr close"
-expect_no_log "pr edit"
-expect_no_log "issue"
+expect_no_log "PATCH /repos/o/r/pulls"
+expect_no_log "/issues/12/labels"
+expect_no_log "/issues/"
 end
 
 begin "a conflict with only the factory's commits closes the pull request and puts the issue first in line"
@@ -169,10 +203,12 @@ labels_of_issue 7 "approved,enhancement"
 conflicts --merged 9
 expect_status 0
 expect_output "pr=12 result=rebuild"
+expect_log "$CLOSE_12_TEXT"
 expect_log "$CLOSE_12"
-expect_log "gh api -X DELETE repos/o/r/git/refs/heads/factory/issue-7"
-expect_log "gh issue edit 7 --repo o/r --remove-label attempt-1 --add-label attempt-2 --add-label queued"
-expect_log "gh issue comment 7 --repo o/r --body **Conflict check:** pull request #12 was in conflict with \`main\` after #9 was merged. Built again from the spec, first in line."
+expect_log "curl DELETE /repos/o/r/branches/factory/issue-7"
+expect_log "$(label_off 7 attempt-1)"
+expect_log "$REQUEUE_7"
+expect_log "$(comment_call 7 "**Conflict check:** pull request #12 was in conflict with \`main\` after #9 was merged. Built again from the spec, first in line.")"
 end
 
 begin "without a merged pull request the comment leaves out which merge caused it"
@@ -182,48 +218,48 @@ app_only 12
 labels_of_issue 7 "approved"
 conflicts
 expect_output "pr=12 result=rebuild"
-expect_log "gh issue comment 7 --repo o/r --body **Conflict check:** pull request #12 was in conflict with \`main\`. Built again from the spec, first in line."
+expect_log "$(comment_call 7 "**Conflict check:** pull request #12 was in conflict with \`main\`. Built again from the spec, first in line.")"
 end
 
 begin "a conflict on a pull request with the developer's commit asks for the developer"
 prs "$(pr 12)"
 mergeable 12 CONFLICTING
-commits 12 "$(commit github-actions[bot])" "$(commit claude[bot])" "$(commit ownerone)"
+commits 12 "$(commit factory@forgejo.invalid)" "$(commit factory@forgejo.invalid)" "$(commit ownerone@example.com)"
 labels_of_issue 7 "approved"
 conflicts --merged 9
 expect_status 0
 expect_output "pr=12 result=own-commits"
-expect_log "gh pr edit 12 --repo o/r --add-label needs-human"
-expect_log "gh issue edit 7 --repo o/r --add-label needs-human"
-expect_log "gh issue comment 7 --repo o/r --body **Conflict check:** pull request #12 is in conflict with \`main\` and has your own commits, so the factory does not rebuild it. Resolve the conflict, or close it and remove and add \`approved\` to build it again."
-expect_no_log "pr close"
+expect_log "$(labels_on 12 needs-human)"
+expect_log "$(labels_on 7 needs-human)"
+expect_log "$(comment_call 7 "**Conflict check:** pull request #12 is in conflict with \`main\` and has your own commits, so the factory does not rebuild it. Resolve the conflict, or close it and remove and add \`approved\` to build it again.")"
+expect_no_log "PATCH /repos/o/r/pulls"
 expect_no_log "DELETE"
-expect_no_log "queued"
+expect_no_log "$REQUEUE_7"
 end
 
 begin "a merge commit from Update branch is not the developer's work"
 prs "$(pr 12)"
 mergeable 12 CONFLICTING
-commits 12 "$(commit github-actions[bot])" "$(commit claude[bot])" "$(commit ownerone true 2)"
+commits 12 "$(commit factory@forgejo.invalid)" "$(commit factory@forgejo.invalid)" "$(commit ownerone@example.com 2)"
 labels_of_issue 7 "approved"
 conflicts
 expect_output "pr=12 result=rebuild"
 end
 
-begin "an unsigned commit in the app's name counts as someone else's"
+begin "a commit in another address than the factory's counts as someone else's"
 prs "$(pr 12)"
 mergeable 12 CONFLICTING
-commits 12 "$(commit github-actions[bot])" "$(commit claude[bot] false)"
+commits 12 "$(commit factory@forgejo.invalid)" "$(commit factory@example.com)"
 labels_of_issue 7 "approved"
 conflicts
 expect_output "pr=12 result=own-commits"
-expect_no_log "pr close"
+expect_no_log "PATCH /repos/o/r/pulls"
 end
 
-begin "a commit with no GitHub account counts as someone else's"
+begin "a commit with no author address counts as someone else's"
 prs "$(pr 12)"
 mergeable 12 CONFLICTING
-commits 12 "$(commit github-actions[bot])" "$(commit "")"
+commits 12 "$(commit factory@forgejo.invalid)" "$(commit "")"
 labels_of_issue 7 "approved"
 conflicts
 expect_output "pr=12 result=own-commits"
@@ -237,10 +273,10 @@ labels_of_issue 7 "approved,attempt-2"
 conflicts --merged 9
 expect_status 0
 expect_output "pr=12 result=limit"
-expect_log "gh pr edit 12 --repo o/r --add-label needs-human"
-expect_log "gh issue edit 7 --repo o/r --add-label needs-human"
-expect_log "gh issue comment 7 --repo o/r --body **Conflict check:** pull request #12 is in conflict with \`main\` again after its rebuild. The factory stops here."
-expect_no_log "pr close"
+expect_log "$(labels_on 12 needs-human)"
+expect_log "$(labels_on 7 needs-human)"
+expect_log "$(comment_call 7 "**Conflict check:** pull request #12 is in conflict with \`main\` again after its rebuild. The factory stops here.")"
+expect_no_log "PATCH /repos/o/r/pulls"
 end
 
 begin "an answer that stays unknown is left for the next run"
@@ -249,10 +285,10 @@ mergeable 12 UNKNOWN
 conflicts
 expect_status 0
 expect_output "pr=12 result=unknown"
-expect_count "gh pr view 12 --repo o/r --json state,mergeable,labels" 6
-expect_no_log "pr close"
-expect_no_log "pr edit"
-expect_no_log "issue"
+expect_count "$PR_VIEW_12" 6
+expect_no_log "PATCH /repos/o/r/pulls"
+expect_no_log "/issues/12/labels"
+expect_no_log "/issues/"
 end
 
 begin "an answer that becomes known is used"
@@ -262,20 +298,39 @@ app_only 12
 labels_of_issue 7 "approved"
 conflicts
 expect_output "pr=12 result=rebuild"
-expect_count "gh pr view 12 --repo o/r --json state,mergeable,labels" 3
+expect_count "$PR_VIEW_12" 4
+end
+
+begin "a conflict is believed only when it is read twice in a row"
+prs "$(pr 12)"
+mergeable 12 CONFLICTING MERGEABLE
+conflicts
+expect_status 0
+expect_output "pr=12 result=mergeable"
+expect_count "$PR_VIEW_12" 2
+expect_no_log "PATCH /repos/o/r/pulls"
+end
+
+begin "a conflict read only on the last try is left for the next run"
+prs "$(pr 12)"
+mergeable 12 UNKNOWN UNKNOWN UNKNOWN UNKNOWN UNKNOWN CONFLICTING
+conflicts
+expect_output "pr=12 result=unknown"
+expect_count "$PR_VIEW_12" 6
+expect_no_log "PATCH /repos/o/r/pulls"
 end
 
 begin "a pull request waiting for the developer or for an agent is skipped"
 prs "$(pr 12)" "$(pr 13)"
-answer "pr view 12 --repo o/r --json state,mergeable,labels" "$(view OPEN CONFLICTING factory,review-round-2,needs-human)"
-answer "pr view 13 --repo o/r --json state,mergeable,labels" "$(view OPEN CONFLICTING factory,review-round-1,building)"
+answer "GET /repos/o/r/pulls/12" "$(view OPEN CONFLICTING factory,review-round-2,needs-human)"
+answer "GET /repos/o/r/pulls/13" "$(view OPEN CONFLICTING factory,review-round-1,building)"
 conflicts
 expect_status 0
 expect_output "pr=12 result=skipped"
 expect_output "pr=13 result=skipped"
-expect_no_log "pr close"
-expect_no_log "issue"
-expect_count "gh pr view 12 --repo o/r --json state,mergeable,labels" 1
+expect_no_log "PATCH /repos/o/r/pulls"
+expect_no_log "/issues/"
+expect_count "$PR_VIEW_12" 1
 end
 
 begin "the labels read with the pull request count, not those in the list"
@@ -289,24 +344,25 @@ end
 
 begin "a pull request that is closed by the time it is read is left alone"
 prs "$(pr 12)"
-answer "pr view 12 --repo o/r --json state,mergeable,labels" "$(view CLOSED CONFLICTING)"
+answer "GET /repos/o/r/pulls/12" "$(view CLOSED CONFLICTING)"
 conflicts
 expect_status 0
 expect_output "pr=12 result=closed"
-expect_no_log "pr close"
-expect_no_log "issue"
+expect_no_log "PATCH /repos/o/r/pulls"
+expect_no_log "/issues/"
 end
 
 begin "a pull request closed while its answer is still unknown is read once"
 prs "$(pr 12)"
-answer "pr view 12 --repo o/r --json state,mergeable,labels" "$(view CLOSED UNKNOWN)"
+answer "GET /repos/o/r/pulls/12" "$(view CLOSED UNKNOWN)"
 conflicts
 expect_output "pr=12 result=closed"
-expect_count "gh pr view 12 --repo o/r --json state,mergeable,labels" 1
+expect_count "$PR_VIEW_12" 1
 end
 
 begin "open pull requests over several pages are all looked at"
-printf '%s\n%s\n' "[$(pr 12)]" "[$(pr 14)]" > "$STUB_GH_DIR/args/$(printf '%s' "$PULLS" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+answer "$PULLS" "$(jq -cs . <<< "$(pr 12; for n in $(seq 100 148); do pr "$n" enhancement feature/x; done)")"
+answer "GET /repos/o/r/pulls?state=open&limit=50&page=2" "[$(pr 14)]"
 mergeable 12 MERGEABLE
 mergeable 14 MERGEABLE
 conflicts
@@ -318,14 +374,14 @@ begin "a pull request without the factory label in the list is ignored"
 prs "$(pr 12 enhancement)"
 conflicts
 expect_status 0
-expect_no_log "pr view"
+expect_no_log "GET /repos/o/r/pulls/"
 end
 
 begin "a pull request from a fork or on another branch is ignored"
 prs "$(pr 12 factory,review-round-1 factory/issue-7 true)" "$(pr 13 factory,review-round-1 feature/x)" "$(pr 14 factory,review-round-1 'factory/issue-7;id')"
 conflicts
 expect_status 0
-expect_no_log "pr view"
+expect_no_log "GET /repos/o/r/pulls/"
 end
 
 begin "of two pull requests only the one in conflict is rebuilt"
@@ -337,8 +393,8 @@ labels_of_issue 9 "approved"
 conflicts --merged 3
 expect_output "pr=12 result=mergeable"
 expect_output "pr=14 result=rebuild"
-expect_log "gh api -X DELETE repos/o/r/git/refs/heads/factory/issue-9"
-expect_no_log "pr close 12"
+expect_log "curl DELETE /repos/o/r/branches/factory/issue-9"
+expect_no_log "PATCH /repos/o/r/pulls/12"
 end
 
 begin "the issue is put in line before the pull request is closed"
@@ -347,7 +403,7 @@ mergeable 12 CONFLICTING
 app_only 12
 labels_of_issue 7 "approved"
 conflicts
-expect_order "gh issue edit 7 --repo o/r --remove-label attempt-1 --add-label attempt-2 --add-label queued" "$CLOSE_12"
+expect_order "$REQUEUE_7" "$CLOSE_12_TEXT"
 end
 
 begin "when the pull request cannot be closed the issue is taken out of line again"
@@ -355,12 +411,13 @@ prs "$(pr 12)"
 mergeable 12 CONFLICTING
 app_only 12
 labels_of_issue 7 "approved"
-fails "pr close 12 --repo o/r --comment Closed: in conflict with \`main\`. The issue is built again from its spec on the current \`main\`; this pull request keeps the diff and every review."
+fails "PATCH /repos/o/r/pulls/12"
 conflicts
 expect_status 1
-expect_log "gh issue edit 7 --repo o/r --remove-label attempt-2 --remove-label queued"
-expect_no_log "DELETE"
-expect_no_log "issue comment"
+expect_log "$(label_off 7 attempt-2)"
+expect_log "$(label_off 7 queued)"
+expect_no_log "DELETE /repos/o/r/branches"
+expect_no_log "POST /repos/o/r/issues/7/comments"
 end
 
 begin "when the issue cannot be put in line the pull request stays open"
@@ -368,10 +425,10 @@ prs "$(pr 12)"
 mergeable 12 CONFLICTING
 app_only 12
 labels_of_issue 7 "approved"
-fails "issue edit 7 --repo o/r --remove-label attempt-1 --add-label attempt-2 --add-label queued"
+fails "DELETE /repos/o/r/issues/7/labels/$(label_id attempt-1)"
 conflicts
 expect_status 1
-expect_no_log "pr close"
+expect_no_log "PATCH /repos/o/r/pulls"
 end
 
 begin "a branch that cannot be deleted still puts the issue in line, and the run fails"
@@ -379,61 +436,62 @@ prs "$(pr 12)"
 mergeable 12 CONFLICTING
 app_only 12
 labels_of_issue 7 "approved"
-fails "api -X DELETE repos/o/r/git/refs/heads/factory/issue-7"
+fails "DELETE /repos/o/r/branches/factory/issue-7"
 conflicts
 expect_status 1
-expect_log "gh issue edit 7 --repo o/r --remove-label attempt-1 --add-label attempt-2 --add-label queued"
-expect_log "gh issue comment 7 --repo o/r --body **Conflict check:** pull request #12 was in conflict with \`main\`. Built again from the spec, first in line."
+expect_log "$(label_off 7 attempt-1)"
+expect_log "$REQUEUE_7"
+expect_log "$(comment_call 7 "**Conflict check:** pull request #12 was in conflict with \`main\`. Built again from the spec, first in line.")"
 end
 
 begin "issue labels that are not JSON are not read as a first attempt"
 prs "$(pr 12)"
 mergeable 12 CONFLICTING
 app_only 12
-answer "issue view 7 --repo o/r --json labels" 'not json'
+answer "GET /repos/o/r/issues/7" 'not json'
 conflicts
 expect_status 1
 expect_output "pr=12 result=failed"
-expect_no_log "pr close"
+expect_no_log "PATCH /repos/o/r/pulls"
 end
 
 begin "a failure on one pull request does not stop the next"
 prs "$(pr 12)" "$(pr 14)"
 mergeable 12 CONFLICTING
 mergeable 14 CONFLICTING
-fails "api --paginate repos/o/r/pulls/12/commits"
+fails "GET /repos/o/r/pulls/12/commits?verification=false&files=false&limit=50&page=1"
 app_only 14
 labels_of_issue 9 "approved"
 conflicts
 expect_status 1
 expect_output "pr=12 result=failed"
 expect_output "pr=14 result=rebuild"
-expect_no_log "pr close 12"
+expect_no_log "PATCH /repos/o/r/pulls/12"
 end
 
 begin "an issue whose labels cannot be read is not rebuilt"
 prs "$(pr 12)"
 mergeable 12 CONFLICTING
 app_only 12
-fails "issue view 7 --repo o/r --json labels"
+fails "GET /repos/o/r/issues/7"
 conflicts
 expect_status 1
 expect_output "pr=12 result=failed"
-expect_no_log "pr close"
+expect_no_log "PATCH /repos/o/r/pulls"
 end
 
 begin "a list of pull requests that cannot be read fails"
 fails "$PULLS"
 conflicts
 expect_status 1
-expect_no_log "pr view"
+expect_no_log "GET /repos/o/r/pulls/"
 end
 
 begin "the list of factory pull requests is asked for"
 prs
 conflicts
 expect_status 0
-expect_log "gh $PULLS"
+expect_log "curl $PULLS"
 end
 
 for MERGED in "9;id" "0" "x" "-1"; do
@@ -441,20 +499,20 @@ for MERGED in "9;id" "0" "x" "-1"; do
   prs "$(pr 12)"
   conflicts --merged "$MERGED"
   expect_status 2
-  if [ -s "$STUB_LOG" ]; then fail "GitHub was called"; fi
+  if [ -s "$STUB_LOG" ]; then fail "the forge was called"; fi
   end
 done
 
 begin "a repository name that is not owner/name is refused"
 run "$QUEUE/conflicts.sh" --repo "o"
 expect_status 2
-if [ -s "$STUB_LOG" ]; then fail "GitHub was called"; fi
+if [ -s "$STUB_LOG" ]; then fail "the forge was called"; fi
 end
 
 echo
 echo "next.sh"
 
-QUEUED="api --paginate repos/o/r/issues?labels=queued&state=all&per_page=100"
+QUEUED="GET /repos/o/r/issues?state=all&type=issues&labels=queued&limit=50&page=1"
 
 open_prs() {
   local number list=()
@@ -486,9 +544,13 @@ next() {
   run "$QUEUE/next.sh" --repo o/r
 }
 
-START_20="gh workflow run implement.yml --repo o/r --ref main -f issue=20"
-START_22="gh workflow run implement.yml --repo o/r --ref main -f issue=22"
-START_25="gh workflow run implement.yml --repo o/r --ref main -f issue=25"
+start_call() {
+  echo "curl POST /repos/o/r/actions/workflows/implement.yml/dispatches {\"ref\":\"main\",\"inputs\":{\"issue\":\"$1\"}}"
+}
+
+START_20=$(start_call 20)
+START_22=$(start_call 22)
+START_25=$(start_call 25)
 
 begin "two open pull requests start nothing"
 open_prs 12 14
@@ -496,8 +558,8 @@ queued 20:OPEN:approved
 next
 expect_status 0
 expect_output "waiting=20"
-expect_no_log "workflow run"
-expect_no_log "issue edit"
+expect_no_log "/dispatches"
+expect_no_label_change
 end
 
 begin "more open pull requests than the limit start nothing"
@@ -505,7 +567,7 @@ open_prs 12 14 16
 queued 20:OPEN:approved
 next
 expect_status 0
-expect_no_log "workflow run"
+expect_no_log "/dispatches"
 end
 
 begin "one free slot starts the rebuild before a lower number"
@@ -515,9 +577,9 @@ next
 expect_status 0
 expect_output "started=25"
 expect_output "waiting=20"
-expect_log "gh issue edit 25 --repo o/r --remove-label queued"
+expect_log "$(label_off 25 queued)"
 expect_log "$START_25"
-expect_order "gh issue edit 25 --repo o/r --remove-label queued" "$START_25"
+expect_order "$(label_off 25 queued)" "$START_25"
 expect_no_log "$START_20"
 end
 
@@ -564,7 +626,7 @@ next
 expect_status 0
 expect_output "dropped=20"
 expect_output "started=22"
-expect_log "gh issue edit 20 --repo o/r --remove-label queued"
+expect_log "$(label_off 20 queued)"
 expect_no_log "$START_20"
 end
 
@@ -574,8 +636,8 @@ queued 20:CLOSED:approved
 next
 expect_status 0
 expect_output "dropped=20"
-expect_log "gh issue edit 20 --repo o/r --remove-label queued"
-expect_no_log "workflow run"
+expect_log "$(label_off 20 queued)"
+expect_no_log "/dispatches"
 end
 
 begin "a queued issue that needs the developer is taken out of the line"
@@ -591,12 +653,13 @@ open_prs
 queued 20:CLOSED:approved
 next
 expect_output "dropped=20"
-expect_no_log "workflow run"
+expect_no_log "/dispatches"
 end
 
 begin "queued issues over several pages are all read"
 open_prs
-printf '%s\n%s\n' '[{"number": 20, "state": "open", "labels": [{"name": "queued"}, {"name": "approved"}]}]' '[{"number": 22, "state": "open", "labels": [{"name": "queued"}, {"name": "approved"}]}]' > "$STUB_GH_DIR/args/$(printf '%s' "$QUEUED" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+answer "$QUEUED" "$(jq -cn '[{number: 20, state: "open", labels: [{name: "queued"}, {name: "approved"}]}] + [range(100; 149) | {number: ., state: "open", labels: [{name: "queued"}, {name: "enhancement"}]}]')"
+answer "GET /repos/o/r/issues?state=all&type=issues&labels=queued&limit=50&page=2" '[{"number": 22, "state": "open", "labels": [{"name": "queued"}, {"name": "approved"}]}]'
 next
 expect_output "started=20"
 expect_output "started=22"
@@ -607,25 +670,26 @@ open_prs
 queued
 next
 expect_status 0
-expect_no_log "issue edit"
-expect_no_log "workflow run"
+expect_no_label_change
+expect_no_log "/dispatches"
 end
 
 begin "the queued issues are asked for, open and closed"
 open_prs
 queued
 next
-expect_log "gh $QUEUED"
-expect_log "gh $PULLS"
+expect_log "curl $QUEUED"
+expect_log "curl $PULLS"
 end
 
 begin "when a build cannot be started the issue goes back in line"
 open_prs
 queued 20:OPEN:approved 22:OPEN:approved
-fails "workflow run implement.yml --repo o/r --ref main -f issue=20"
+answers "POST /repos/o/r/actions/workflows/implement.yml/dispatches" "" ""
+echo 22 > "$(key "POST /repos/o/r/actions/workflows/implement.yml/dispatches").1.exit"
 next
 expect_status 1
-expect_log "gh issue edit 20 --repo o/r --add-label queued"
+expect_log "$(labels_on 20 queued)"
 expect_output "started=22"
 end
 
@@ -634,7 +698,7 @@ open_prs
 fails "$QUEUED"
 next
 expect_status 1
-expect_no_log "workflow run"
+expect_no_log "/dispatches"
 end
 
 begin "a list of pull requests that cannot be read fails"
@@ -642,14 +706,14 @@ fails "$PULLS"
 queued 20:OPEN:approved
 next
 expect_status 1
-expect_no_log "workflow run"
-expect_no_log "issue edit"
+expect_no_log "/dispatches"
+expect_no_label_change
 end
 
 begin "a repository name that is not owner/name is refused"
 run "$QUEUE/next.sh" --repo "o"
 expect_status 2
-if [ -s "$STUB_LOG" ]; then fail "GitHub was called"; fi
+if [ -s "$STUB_LOG" ]; then fail "the forge was called"; fi
 end
 
 echo

@@ -35,18 +35,27 @@ say() {
 }
 
 read_pr() {
-  local pr=$1 try view=""
+  local pr=$1 try view="" state="" previous="" result=UNKNOWN
   for ((try = 1; try <= tries; try++)); do
     view=$(forge_pr_view "$repo" "$pr" state,mergeable,labels) || return 1
-    jq -e '.state != "OPEN" or any(.labels[]?; .name == "needs-human" or .name == "building") or .mergeable != "UNKNOWN"' <<< "$view" > /dev/null 2>&1 && break
+    state=$(jq -r 'if .state != "OPEN" then "CLOSED" elif any(.labels[]?; .name == "needs-human" or .name == "building") then "SKIPPED" else .mergeable end' <<< "$view") || return 1
+    if [ "$state" = CONFLICTING ] && [ "$previous" = CONFLICTING ]; then
+      result=CONFLICTING
+      break
+    fi
+    if [ "$state" != UNKNOWN ] && [ "$state" != CONFLICTING ]; then
+      result=$state
+      break
+    fi
+    previous=$state
     if [ "$try" -lt "$tries" ]; then sleep "$wait_seconds"; fi
   done
-  jq -r 'if .state != "OPEN" then "CLOSED" elif any(.labels[]?; .name == "needs-human" or .name == "building") then "SKIPPED" else .mergeable end' <<< "$view"
+  echo "$result"
 }
 
 others_commits() {
   forge_pr_commits "$repo" "$1" |
-    jq -s 'add // [] | map(select((.parents | length) == 1 and ((.author.login // "") as $who | ($who == "claude[bot]" and .commit.verification.verified == true) or $who == "github-actions[bot]" | not))) | length'
+    jq -s --arg bot "$(forge_bot_email)" 'add // [] | map(select((.parents | length) == 1 and (.commit.author.email // "") != $bot)) | length'
 }
 
 stop_on() {

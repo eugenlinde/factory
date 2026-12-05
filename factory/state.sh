@@ -55,8 +55,9 @@ has_label needs-human && stop needs-human
 has_label review-passed && stop review-passed
 has_label building && stop building
 [ "$(jq -r .headRefOid <<< "$pr_json")" = "$head" ] || stop moved-on
-author=$(forge_commit_author_verified "$repo" "$head")
-[ "$author" = "claude[bot] true" ] || stop not-the-app
+commits=$(forge_pr_commits "$repo" "$pr")
+author=$(jq -r --arg head "$head" '[.[] | select(.sha == $head)][0].commit.author.email // ""' <<< "$commits")
+[ "$author" = "$(forge_bot_email)" ] || stop not-the-app
 echo "act=yes"
 
 rounds=$(jq -r '[.labels[].name | select(test("^review-round-[123]$")) | ltrimstr("review-round-")] | join(" ")' <<< "$pr_json")
@@ -67,7 +68,7 @@ case ${#round_list[@]} in
   *) broken many-round-labels ;;
 esac
 
-own_issues=$(jq -c --arg prefix "https://github.com/$repo/issues/" '[.closingIssuesReferences[] | select(.url | startswith($prefix)) | .number]' <<< "$pr_json")
+own_issues=$(jq -c --arg prefix "${GITHUB_SERVER_URL%/}/$repo/issues/" '[.closingIssuesReferences[] | select(.url | startswith($prefix)) | .number]' <<< "$pr_json")
 [ "$(jq length <<< "$own_issues")" -eq 1 ] || broken no-linked-issue
 issue=$(jq -r '.[0]' <<< "$own_issues")
 echo "issue=$issue"

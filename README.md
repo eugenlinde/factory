@@ -313,20 +313,35 @@ pack itself is wrong:
 4. Delete the project's override file, so the project uses the pack's
    again. Leaving it in place would keep hiding future pack changes.
 
-## Swapping GitHub for another forge
+## The forge: Forgejo
 
-Every call to GitHub goes through `factory/forge.sh`, one function per
-operation (`forge_issue_label`, `forge_pr_comment`, …). Read operations
-return GitHub's JSON shapes. A Forgejo or Gitea adapter is a second
-implementation of that file with the same functions and the same output
-shapes; the workflows themselves are still GitHub Actions syntax, which
-Forgejo Actions largely accepts.
+Every call to the forge goes through `factory/forge.sh`, one function per
+operation (`forge_issue_label`, `forge_pr_comment`, …), on Forgejo's REST
+API with `curl` and `jq`. It reads `GITHUB_SERVER_URL` and the token
+`FACTORY_TOKEN`; Forgejo Actions sets the first. Lists are read 50 at a
+time until a short page. Labels are changed by id, looked up by name once
+per change. Read operations hand the scripts one fixed JSON shape (`state`
+as `OPEN`, `CLOSED` or `MERGED`, `headRefOid`, `author.login`,
+`labels[].name`, `closingIssuesReferences` from `Closes #N` in the body, …),
+so the scripts do not see Forgejo's own field names.
+
+What Forgejo does not have, and what the factory does instead:
+
+- **No job log API.** The fix agent for a red CI gets the job's name and a
+  link to the run, not the end of its log.
+- **No raw diff of a comparison.** The diff of `main...branch` is the diff
+  of the pull request between the two.
+- **No signed app commits.** The factory's own commits are made with the
+  identity `factory <factory@forgejo.invalid>`; the review loop and the
+  conflict check tell them apart from yours by that author address.
+- **No "still checking" state for mergeability.** A pull request reads as
+  in conflict only when two reads in a row, a few seconds apart, say so.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `factory/forge.sh` | the only place that talks to GitHub |
+| `factory/forge.sh` | the only place that talks to the forge (Forgejo's API) |
 | `factory/config.sh` | reads the project's `.factory/config`, stacks, pack files and prompt add-ons |
 | `factory/check.sh` | `factory-check`: runs a pack's or the project's check |
 | `factory/tools.sh` | decides which tool versions the agent job installs |
@@ -336,7 +351,7 @@ Forgejo Actions largely accepts.
 | `factory/gate.sh`, `state.sh`, `apply.sh`, `run-gate.sh` | the review gate |
 | `factory/queue/` | the line of approved issues and conflict rebuilds |
 | `factory/stats.sh`, `labels.sh` | numbers, labels |
-| `factory/test/` | tests for every rule, with stubs for `gh` and `claude` |
+| `factory/test/` | tests for every rule, with stubs for `curl` (the forge's API) and `claude` |
 | `.github/workflows/` | reusable workflows (`on: workflow_call`, including `stack-*.yml`) and this repository's own CI |
 | `example/` | what a project adds |
 | `release.sh`, `pins.sh` | tagging a release; checking every workflow pins the same version |
@@ -347,7 +362,7 @@ Forgejo Actions largely accepts.
 shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* stacks/*/check.sh
 bash factory/test/run.sh && bash factory/test/review.sh && bash factory/test/implement.sh \
   && bash factory/test/spec.sh && bash factory/test/queue.sh && bash factory/test/config.sh \
-  && bash factory/test/check.sh && bash factory/test/secrets.sh
+  && bash factory/test/check.sh && bash factory/test/secrets.sh && bash factory/test/forge.sh
 bash factory/test/packs.sh go          # needs Go
 bash factory/test/packs.sh node-web    # needs Node and corepack
 ```

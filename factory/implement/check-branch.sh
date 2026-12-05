@@ -77,8 +77,8 @@ esac
 
 if [ -n "$before" ]; then
   [ "$(jq -r '.commits[-1].sha // ""' <<< "$json")" != "$before" ] || result unchanged "$count"
-  newest=$(jq -r '.commits[-1] | (.parents[0].sha // "") + " " + (.author.login // "")' <<< "$json")
-  [ "$newest" = "$before claude[bot]" ] || result moved "$count"
+  newest=$(jq -r '.commits[-1] | (.parents[0].sha // "") + " " + (.commit.author.email // "")' <<< "$json")
+  [ "$newest" = "$before $(forge_bot_email)" ] || result moved "$count"
 fi
 [ "$count" -gt 0 ] || result empty 0
 [ "$count" -lt 300 ] || result too-many "$count"

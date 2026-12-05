@@ -18,10 +18,11 @@ begin() {
   CASE=$1
   CASE_OK=1
   CASE_DIR="$WORK/$RANDOM$RANDOM"
-  mkdir -p "$CASE_DIR/out" "$CASE_DIR/gh"
+  mkdir -p "$CASE_DIR/out" "$CASE_DIR/api"
   : > "$CASE_DIR/stub.log"
   unset FACTORY_AUTHORS GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN
-  export STUB_LOG="$CASE_DIR/stub.log" STUB_GH_DIR="$CASE_DIR/gh"
+  export STUB_LOG="$CASE_DIR/stub.log" STUB_API_DIR="$CASE_DIR/api"
+  export GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
 }
 
 run() {
@@ -67,7 +68,7 @@ expect_no_log() {
 }
 
 expect_no_calls() {
-  if [ -s "$STUB_LOG" ]; then fail "GitHub was called: $(head -n 1 "$STUB_LOG")"; fi
+  if [ -s "$STUB_LOG" ]; then fail "the forge was called: $(head -n 1 "$STUB_LOG")"; fi
 }
 
 expect_file_has() {
@@ -89,44 +90,81 @@ expect_order() {
   if [ -z "$first" ] || [ -z "$second" ] || [ "$first" -ge "$second" ]; then fail "expected '$1' before '$2'"; fi
 }
 
-body_of() {
-  local file
-  file=$(grep -F -- "$1" "$STUB_LOG" | grep -oE -- '--body-file [^ ]+' | head -n 1 | cut -d' ' -f2)
-  if [ -n "$file" ] && [ -f "$file" ]; then cat "$file"; fi
+key() {
+  printf '%s/%s' "$STUB_API_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
 }
+
+answer() {
+  printf '%s\n' "$2" > "$(key "$1")"
+}
+
+fails() {
+  : > "$(key "$1")"
+  echo 22 > "$(key "$1").exit"
+}
+
+body_of() {
+  local path
+  case $1 in
+    "issue comment "*) path="/repos/owner/repo/issues/${1##* }/comments" ;;
+    "pr comment "*) path="/repos/owner/repo/issues/${1##* }/comments" ;;
+  esac
+  grep -F -- "curl POST $path " "$STUB_LOG" | head -n 1 | cut -d' ' -f4- | jq -r '.body // empty' 2> /dev/null
+}
+
+label_id() {
+  grep -nxF -- "$1" "$HERE/labels.txt" | cut -d: -f1
+}
+
+label_off() {
+  echo "curl DELETE /repos/owner/repo/issues/$1/labels/$(label_id "$2")"
+}
+
+labels_on() {
+  local number=$1 name ids=""
+  shift
+  for name in "$@"; do
+    ids+="${ids:+,}$(label_id "$name")"
+  done
+  echo "curl POST /repos/owner/repo/issues/$number/labels {\"labels\":[$ids]}"
+}
+
+ISSUE="GET /repos/owner/repo/issues/7"
+EVENTS="GET /repos/owner/repo/issues/7/timeline?limit=50&page=1"
+OPEN_PRS="GET /repos/owner/repo/pulls?state=open&limit=50&page=1"
 
 issue() {
   local state=${1:-OPEN} author=${2:-owner} labels=${3:-approved} title=${4-Steps for one day} body=${5-Add GET /api/steps/{date\}.}
-  jq -cn --arg state "$state" --arg author "$author" --arg labels "$labels" --arg title "$title" --arg body "$body" \
-    '{number: 7, state: $state, author: {login: $author}, title: $title, body: $body, labels: ($labels | split(",") | map(select(. != "") | {name: .}))}' \
-    > "$STUB_GH_DIR/issue-view"
-  echo '[]' > "$STUB_GH_DIR/pr-list"
+  answer "$ISSUE" "$(jq -cn --arg state "$state" --arg author "$author" --arg labels "$labels" --arg title "$title" --arg body "$body" \
+    '{number: 7, state: ($state | ascii_downcase), user: {login: $author}, title: $title, body: $body, labels: ($labels | split(",") | map(select(. != "") | {name: .}))}')"
+  answer "$OPEN_PRS" '[]'
   events owner
+}
+
+label_event() {
+  jq -cn --arg kind "$1" --arg login "$2" --arg name "${3:-approved}" '{type: "label", body: (if $kind == "labeled" then "1" else "" end), label: {name: $name}, user: {login: $login}}'
 }
 
 events() {
   local login json="[]"
   for login in "$@"; do
-    json=$(jq -c --arg login "$login" '. + [{event: "labeled", label: {name: "approved"}, actor: {login: $login}}]' <<< "$json")
+    json=$(jq -c --argjson event "$(label_event labeled "$login")" '. + [$event]' <<< "$json")
   done
-  printf '%s\n' "$json" > "$STUB_GH_DIR/api-issue-events"
+  answer "$EVENTS" "$json"
 }
 
-answer() {
-  mkdir -p "$STUB_GH_DIR/args"
-  printf '%s\n' "$2" > "$STUB_GH_DIR/args/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+open_pr() {
+  jq -cn --argjson n "$1" --arg repo "${2:-owner/repo}" --arg labels "${3:-factory}" --arg branch "${4:-factory/issue-$1}" \
+    '{number: $n, head: {ref: $branch, repo: {full_name: $repo}}, base: {repo: {full_name: "owner/repo"}}, labels: ($labels | split(",") | map({name: .}))}'
 }
-
-FACTORY_PRS="api --paginate repos/owner/repo/pulls?state=open&per_page=100"
 
 factory_prs() {
-  local item json="[]" number repo labels
+  local item number repo labels list=()
   for item in "$@"; do
     IFS=: read -r number repo labels <<< "$item"
-    json=$(jq -c --argjson n "$number" --arg repo "${repo:-owner/repo}" --arg labels "${labels:-factory}" \
-      '. + [{number: $n, head: {repo: {full_name: $repo}}, labels: ($labels | split(",") | map({name: .}))}]' <<< "$json")
+    list+=("$(open_pr "$number" "$repo" "$labels")")
   done
-  answer "$FACTORY_PRS" "$json"
+  answer "$OPEN_PRS" "$(printf '%s\n' "${list[@]}" | jq -cs .)"
 }
 
 check_issue() {
@@ -157,7 +195,7 @@ issue
 events stranger
 check_label owner
 expect_output "build=yes"
-expect_no_log "issues/7/events"
+expect_no_log "/timeline"
 end
 
 begin "a label event sent by someone else builds nothing and reads nothing"
@@ -182,7 +220,7 @@ check_issue
 expect_status 0
 expect_output "build=no"
 expect_output "reason=not-owner-label"
-expect_log "gh api --paginate repos/owner/repo/issues/7/events"
+expect_log "curl $EVENTS"
 if [ -e "$CASE_DIR/out/spec.md" ]; then fail "a spec was written"; fi
 end
 
@@ -211,7 +249,7 @@ end
 
 begin "events that cannot be read are failed, not built"
 issue
-echo 1 > "$STUB_GH_DIR/api-issue-events.exit"
+fails "$EVENTS"
 check_issue
 expect_output "build=no"
 expect_output "reason=failed"
@@ -219,14 +257,15 @@ end
 
 begin "events over several pages are read as one list"
 issue
-printf '%s\n%s\n' '[{"event": "labeled", "label": {"name": "approved"}, "actor": {"login": "stranger"}}]' '[{"event": "labeled", "label": {"name": "approved"}, "actor": {"login": "owner"}}, {"event": "labeled", "label": {"name": "bug"}, "actor": {"login": "stranger"}}]' > "$STUB_GH_DIR/api-issue-events"
+answer "$EVENTS" "$(jq -cn --argjson last "$(label_event labeled stranger)" '[range(49) | {type: "comment", body: "x", user: {login: "stranger"}}] + [$last]')"
+answer "GET /repos/owner/repo/issues/7/timeline?limit=50&page=2" "[$(label_event labeled owner),$(label_event labeled stranger bug)]"
 check_issue
 expect_output "build=yes"
 end
 
 begin "a label removed by someone else does not count as adding it"
 issue
-printf '%s\n' '[{"event": "labeled", "label": {"name": "approved"}, "actor": {"login": "owner"}}, {"event": "unlabeled", "label": {"name": "approved"}, "actor": {"login": "stranger"}}]' > "$STUB_GH_DIR/api-issue-events"
+answer "$EVENTS" "[$(label_event labeled owner),$(label_event unlabeled stranger)]"
 check_issue
 expect_output "build=yes"
 end
@@ -269,24 +308,24 @@ end
 
 begin "an open factory pull request for the issue stops a second build"
 issue
-echo '[{"number": 41, "isCrossRepository": false}]' > "$STUB_GH_DIR/pr-list"
+answer "$OPEN_PRS" "[$(open_pr 41 owner/repo factory factory/issue-7)]"
 check_issue
 expect_output "build=no"
 expect_output "reason=pr-open"
 expect_output "pr=41"
-expect_log "pr list --repo owner/repo --head factory/issue-7 --state open"
+expect_log "curl $OPEN_PRS"
 end
 
 begin "a pull request from a fork with the same branch name does not stop a build"
 issue
-echo '[{"number": 55, "isCrossRepository": true}]' > "$STUB_GH_DIR/pr-list"
+answer "$OPEN_PRS" "[$(open_pr 55 fork/repo factory factory/issue-7)]"
 check_issue
 expect_output "build=yes"
 end
 
 begin "of a fork's and an own pull request the own one is named"
 issue
-echo '[{"number": 55, "isCrossRepository": true}, {"number": 41, "isCrossRepository": false}]' > "$STUB_GH_DIR/pr-list"
+answer "$OPEN_PRS" "[$(open_pr 55 fork/repo factory factory/issue-7),$(open_pr 41 owner/repo factory factory/issue-7)]"
 check_issue
 expect_output "reason=pr-open"
 expect_output "pr=41"
@@ -326,8 +365,8 @@ end
 
 begin "open pull requests over several pages are counted together"
 issue
-mkdir -p "$STUB_GH_DIR/args"
-printf '%s\n%s\n' '[{"number": 12, "head": {"repo": {"full_name": "owner/repo"}}, "labels": [{"name": "factory"}]}]' '[{"number": 14, "head": {"repo": {"full_name": "owner/repo"}}, "labels": [{"name": "factory"}]}]' > "$STUB_GH_DIR/args/$(printf '%s' "$FACTORY_PRS" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+answer "$OPEN_PRS" "$( (open_pr 12; for n in $(seq 100 148); do open_pr "$n" owner/repo enhancement; done) | jq -cs .)"
+answer "GET /repos/owner/repo/pulls?state=open&limit=50&page=2" "[$(open_pr 14)]"
 check_issue
 expect_output "reason=full"
 expect_output "open=12 14"
@@ -335,17 +374,16 @@ end
 
 begin "the issue's own open pull request is named before a full line"
 issue
-echo '[{"number": 41, "isCrossRepository": false}]' > "$STUB_GH_DIR/pr-list"
-factory_prs 41 14
+answer "$OPEN_PRS" "[$(open_pr 41 owner/repo factory factory/issue-7),$(open_pr 14)]"
 check_issue
 expect_output "reason=pr-open"
 expect_output "pr=41"
 end
 
-begin "a factory pull request list that GitHub refuses is failed, not built"
+begin "an open pull request list whose second page the forge refuses is failed, not built"
 issue
-answer "$FACTORY_PRS" ''
-echo 1 > "$STUB_GH_DIR/args/$(printf '%s' "$FACTORY_PRS" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200).exit"
+answer "$OPEN_PRS" "$(for n in $(seq 100 149); do open_pr "$n" owner/repo enhancement; done | jq -cs .)"
+fails "GET /repos/owner/repo/pulls?state=open&limit=50&page=2"
 check_issue
 expect_output "build=no"
 expect_output "reason=failed"
@@ -353,7 +391,7 @@ end
 
 begin "a factory pull request list that cannot be read is failed, not built"
 issue
-answer "$FACTORY_PRS" 'not json'
+answer "$OPEN_PRS" 'not json'
 check_issue
 expect_output "build=no"
 expect_output "reason=failed"
@@ -361,7 +399,7 @@ end
 
 begin "an issue that cannot be read is failed, not built"
 issue
-echo 1 > "$STUB_GH_DIR/issue-view.exit"
+fails "$ISSUE"
 check_issue
 expect_status 0
 expect_output "build=no"
@@ -370,7 +408,7 @@ end
 
 begin "a pull request list that cannot be read is failed, not built"
 issue
-echo 1 > "$STUB_GH_DIR/pr-list.exit"
+fails "$OPEN_PRS"
 check_issue
 expect_output "build=no"
 expect_output "reason=failed"
@@ -378,7 +416,7 @@ end
 
 begin "an answer that is not JSON is failed"
 issue
-echo 'not json' > "$STUB_GH_DIR/issue-view"
+answer "$ISSUE" 'not json'
 check_issue
 expect_output "reason=failed"
 end
@@ -391,8 +429,8 @@ expect_output "reason=empty-spec"
 end
 
 begin "an issue with a title and no text is built from the title"
-jq -cn '{number: 7, state: "OPEN", author: {login: "owner"}, title: "Only a title", body: null, labels: [{name: "approved"}]}' > "$CASE_DIR/gh/issue-view"
-echo '[]' > "$CASE_DIR/gh/pr-list"
+answer "$ISSUE" '{"number": 7, "state": "open", "user": {"login": "owner"}, "title": "Only a title", "body": null, "labels": [{"name": "approved"}]}'
+answer "$OPEN_PRS" '[]'
 events owner
 check_issue
 expect_output "build=yes"
@@ -436,128 +474,147 @@ end
 
 echo "open-pr.sh"
 
-MAIN_SHA=1111111111111111111111111111111111111111
-TREE_SHA=2222222222222222222222222222222222222222
-NEW_SHA=3333333333333333333333333333333333333333
+BOT="factory <factory@forgejo.invalid>"
 
-github_ready() {
-  jq -cn --arg sha "$MAIN_SHA" '{ref: "refs/heads/main", object: {sha: $sha}}' > "$STUB_GH_DIR/api-ref-main"
-  echo '{"message": "Not Found"}' > "$STUB_GH_DIR/api-ref-branch"
-  echo 1 > "$STUB_GH_DIR/api-ref-branch.exit"
-  jq -cn --arg sha "$MAIN_SHA" --arg tree "$TREE_SHA" '{sha: $sha, tree: {sha: $tree}}' > "$STUB_GH_DIR/api-commit"
-  jq -cn --arg sha "$NEW_SHA" '{sha: $sha}' > "$STUB_GH_DIR/api-create-commit"
-  echo '{}' > "$STUB_GH_DIR/api-create-ref"
-  echo '{"number": 41, "html_url": "https://github.com/owner/repo/pull/41"}' > "$STUB_GH_DIR/api-create-pull"
-  echo '[]' > "$STUB_GH_DIR/api-add-labels"
+forge_ready() {
+  local remote="$CASE_DIR/server/owner/repo.git"
+  export GITHUB_SERVER_URL="file://$CASE_DIR/server"
+  git init -q --bare "$remote"
+  git init -q -b main "$CASE_DIR/code"
+  printf 'hello\n' > "$CASE_DIR/code/README.md"
+  git -C "$CASE_DIR/code" add README.md
+  git -C "$CASE_DIR/code" -c user.name=dev -c user.email=dev@example.com -c commit.gpgsign=false commit -q -m "first"
+  MAIN_SHA=$(git -C "$CASE_DIR/code" rev-parse HEAD)
+  answer "GET /repos/owner/repo/branches/main" "{\"name\": \"main\", \"commit\": {\"id\": \"$MAIN_SHA\"}}"
+  fails "GET /repos/owner/repo/branches/factory/issue-7"
+  answer "POST /repos/owner/repo/pulls" '{"number": 41, "html_url": "https://forge.test/owner/repo/pulls/41"}'
   printf 'Steps for one day\n' > "$CASE_DIR/out/title.txt"
 }
 
-open_pr() {
-  run "$IMPLEMENT/open-pr.sh" --repo owner/repo --issue "${1-7}" --title-file "$CASE_DIR/out/title.txt"
+leftover_branch() {
+  answer "GET /repos/owner/repo/branches/factory/issue-7" '{"name": "factory/issue-7", "commit": {"id": "4444444444444444444444444444444444444444"}}'
+  rm "$(key "GET /repos/owner/repo/branches/factory/issue-7").exit"
 }
 
-begin "a branch with an empty commit on main, then the pull request"
-github_ready
-open_pr
+pushed() {
+  git -C "$CASE_DIR/server/owner/repo.git" log -1 --format="$1" refs/heads/factory/issue-7 2> /dev/null
+}
+
+open_pr_run() {
+  run "$IMPLEMENT/open-pr.sh" --repo owner/repo --issue "${1-7}" --title-file "$CASE_DIR/out/title.txt" --code "$CASE_DIR/code"
+}
+
+begin "an empty commit on main by the factory is pushed as the branch, then the pull request"
+forge_ready
+open_pr_run
 expect_status 0
 expect_output "pr=41"
 expect_output "branch=factory/issue-7"
-expect_log "api -X POST repos/owner/repo/git/commits"
-expect_log "tree=$TREE_SHA"
-expect_log "parents[]=$MAIN_SHA"
-expect_log "ref=refs/heads/factory/issue-7"
-expect_log "sha=$NEW_SHA"
-expect_log "api -X POST repos/owner/repo/pulls"
-expect_log "head=factory/issue-7"
-expect_log "base=main"
-expect_log "title=Steps for one day"
-expect_log "api -X POST repos/owner/repo/issues/41/labels"
-expect_log "labels[]=factory"
-expect_log "labels[]=building"
-expect_log "labels[]=review-round-1"
-expect_order "git/refs" "repos/owner/repo/pulls"
-expect_order "repos/owner/repo/pulls" "issues/41/labels"
-expect_no_log "-X DELETE"
-expect_file_has "$(grep -oE 'body=@[^ ]+' "$STUB_LOG" | head -n 1 | cut -d@ -f2)" "Closes #7"
+if [ "$(pushed '%P')" != "$MAIN_SHA" ]; then fail "the branch does not start from main"; fi
+if [ "$(pushed '%T')" != "$(git -C "$CASE_DIR/code" rev-parse "$MAIN_SHA^{tree}")" ]; then fail "the first commit is not empty"; fi
+if [ "$(pushed '%an <%ae>')" != "$BOT" ] || [ "$(pushed '%cn <%ce>')" != "$BOT" ]; then fail "the first commit is not the factory's: $(pushed '%an <%ae> %cn <%ce>')"; fi
+if [ "$(pushed '%s')" != "factory: start of issue 7" ]; then fail "the first commit's message is $(pushed '%s')"; fi
+CREATE=$(grep -F 'curl POST /repos/owner/repo/pulls ' "$STUB_LOG" | cut -d' ' -f4-)
+if [ "$(jq -r '[.head, .base, .title] | join("|")' <<< "$CREATE")" != "factory/issue-7|main|Steps for one day" ]; then fail "the pull request is not asked for as expected: $CREATE"; fi
+case "$(jq -r .body <<< "$CREATE")" in "Closes #7"*) ;; *) fail "the pull request does not close the issue" ;; esac
+expect_log "$(labels_on 41 factory building review-round-1)"
+expect_order "curl POST /repos/owner/repo/pulls " "/issues/41/labels"
+expect_no_log "DELETE"
 end
 
 begin "a leftover branch that cannot be removed stops everything"
-github_ready
-jq -cn '{ref: "refs/heads/factory/issue-7", object: {sha: "4444444444444444444444444444444444444444"}}' > "$STUB_GH_DIR/api-ref-branch"
-rm "$STUB_GH_DIR/api-ref-branch.exit"
-echo 1 > "$STUB_GH_DIR/api-delete-ref.exit"
-open_pr
+forge_ready
+leftover_branch
+fails "DELETE /repos/owner/repo/branches/factory/issue-7"
+open_pr_run
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_no_log "git/commits -f"
-expect_no_log "repos/owner/repo/pulls"
+if [ -n "$(pushed '%H')" ]; then fail "a branch was pushed"; fi
+expect_no_log "POST /repos/owner/repo/pulls"
 end
 
-begin "when the branch cannot be created no pull request is opened"
-github_ready
-echo 1 > "$STUB_GH_DIR/api-create-ref.exit"
-open_pr
+begin "when the branch cannot be pushed no pull request is opened"
+forge_ready
+rm -rf "$CASE_DIR/server"
+open_pr_run
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_no_log "repos/owner/repo/pulls"
+expect_no_log "POST /repos/owner/repo/pulls"
 end
 
 begin "when the labels cannot be set the branch is removed, which closes the pull request"
-github_ready
-echo 1 > "$STUB_GH_DIR/api-add-labels.exit"
-open_pr
+forge_ready
+fails "POST /repos/owner/repo/issues/41/labels"
+open_pr_run
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_log "api -X DELETE repos/owner/repo/git/refs/heads/factory/issue-7"
+expect_log "curl DELETE /repos/owner/repo/branches/factory/issue-7"
 expect_not_in_output "pr="
 end
 
 begin "a branch left over from a closed pull request is replaced"
-github_ready
-jq -cn '{ref: "refs/heads/factory/issue-7", object: {sha: "4444444444444444444444444444444444444444"}}' > "$STUB_GH_DIR/api-ref-branch"
-rm "$STUB_GH_DIR/api-ref-branch.exit"
-open_pr
+forge_ready
+leftover_branch
+open_pr_run
 expect_status 0
 expect_output "pr=41"
-expect_log "api -X DELETE repos/owner/repo/git/refs/heads/factory/issue-7"
-expect_order "-X DELETE" "ref=refs/heads/factory/issue-7"
+expect_log "curl DELETE /repos/owner/repo/branches/factory/issue-7"
+expect_order "curl DELETE /repos/owner/repo/branches/factory/issue-7" "curl POST /repos/owner/repo/pulls "
+if [ "$(pushed '%P')" != "$MAIN_SHA" ]; then fail "the branch was not pushed"; fi
 end
 
-begin "when the commit cannot be made no pull request is opened"
-github_ready
-echo 1 > "$STUB_GH_DIR/api-create-commit.exit"
-open_pr
+begin "when the commit cannot be made nothing is pushed and no pull request is opened"
+forge_ready
+touch "$CASE_DIR/code/.git/index.lock"
+open_pr_run
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_no_log "repos/owner/repo/pulls"
-expect_no_log "git/refs -f"
+if [ -n "$(pushed '%H')" ]; then fail "a branch was pushed"; fi
+expect_no_log "POST /repos/owner/repo/pulls"
 end
 
 begin "when the pull request cannot be opened the new branch is removed"
-github_ready
-echo 1 > "$STUB_GH_DIR/api-create-pull.exit"
-open_pr
+forge_ready
+fails "POST /repos/owner/repo/pulls"
+open_pr_run
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_log "api -X DELETE repos/owner/repo/git/refs/heads/factory/issue-7"
+expect_log "curl DELETE /repos/owner/repo/branches/factory/issue-7"
 expect_not_in_output "pr="
 end
 
 begin "an answer without a pull request number is an error"
-github_ready
-echo '{"number": "41; id"}' > "$STUB_GH_DIR/api-create-pull"
-open_pr
+forge_ready
+answer "POST /repos/owner/repo/pulls" '{"number": "41; id"}'
+open_pr_run
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
 expect_not_in_output "pr="
 end
 
 begin "main's commit id must look like one"
-github_ready
-echo '{"object": {"sha": "main; id"}}' > "$STUB_GH_DIR/api-ref-main"
-open_pr
+forge_ready
+answer "GET /repos/owner/repo/branches/main" '{"name": "main", "commit": {"id": "main; id"}}'
+open_pr_run
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_no_log "git/commits"
+if [ -n "$(pushed '%H')" ]; then fail "a branch was pushed"; fi
+if [ "$(git -C "$CASE_DIR/code" rev-parse HEAD)" != "$MAIN_SHA" ]; then fail "a commit was made"; fi
 end
 
-begin "a missing title file is refused before GitHub is called"
-github_ready
+begin "a checkout that is not main's newest commit is refused"
+forge_ready
+answer "GET /repos/owner/repo/branches/main" '{"name": "main", "commit": {"id": "5555555555555555555555555555555555555555"}}'
+open_pr_run
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+if [ -n "$(pushed '%H')" ]; then fail "a branch was pushed"; fi
+expect_no_log "DELETE"
+end
+
+begin "a missing title file is refused before the forge is called"
+forge_ready
 rm "$CASE_DIR/out/title.txt"
-open_pr
+open_pr_run
+expect_status 2
+expect_no_calls
+end
+
+begin "a missing checkout is refused before the forge is called"
+forge_ready
+run "$IMPLEMENT/open-pr.sh" --repo owner/repo --issue 7 --title-file "$CASE_DIR/out/title.txt"
 expect_status 2
 expect_no_calls
 end
@@ -572,13 +629,39 @@ compare() {
       '{filename: $name, status: "modified"} + (if $previous != "" then {previous_filename: $previous, status: "renamed"} else {} end)')")
   done
   if [ ${#files[@]} -eq 0 ]; then
-    echo '{"commits": [{"sha": "1111111111111111111111111111111111111111"}], "files": []}' > "$STUB_GH_DIR/api-compare"
+    answer "$COMPARE" '{"commits": [{"sha": "1111111111111111111111111111111111111111"}], "files": []}'
   else
-    printf '%s\n' "${files[@]}" | jq -cs '{commits: [{sha: "1111111111111111111111111111111111111111"}, {sha: "2222222222222222222222222222222222222222"}], files: .}' > "$STUB_GH_DIR/api-compare"
+    answer "$COMPARE" "$(printf '%s\n' "${files[@]}" | jq -cs '{commits: [{sha: "2222222222222222222222222222222222222222"}, {sha: "1111111111111111111111111111111111111111"}], files: .}')"
   fi
-  printf 'diff --git a/x b/x\n+ordinary line\n' > "$STUB_GH_DIR/api-compare-diff"
-  printf 'diff --git a/x b/x\n+ordinary line\n' > "$STUB_GH_DIR/api-commit-diff"
-  echo '{"number": 41, "state": "open"}' > "$STUB_GH_DIR/api-pull"
+  answer "GET /repos/owner/repo/pulls/main/factory/issue-7" '{"number": 41}'
+  branch_diff 'diff --git a/x b/x\n+ordinary line\n'
+  commit_diffs 'diff --git a/x b/x\n+ordinary line\n'
+  answer "$PULL" '{"number": 41, "state": "open"}'
+}
+
+COMPARE="GET /repos/owner/repo/compare/main...factory/issue-7"
+PULL="GET /repos/owner/repo/pulls/41"
+
+branch_diff() {
+  printf '%b' "$1" > "$(key "GET /repos/owner/repo/pulls/41.diff")"
+}
+
+commit_diffs() {
+  local sha
+  for sha in 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222; do
+    printf '%b' "$1" > "$(key "GET /repos/owner/repo/git/commits/$sha.diff")"
+  done
+}
+
+newest_commit() {
+  answer "$COMPARE" "$(jq -c --arg parent "$1" --arg email "$2" '.commits[0] += {parents: [{sha: $parent}], commit: {author: {email: $email}}}' "$(key "$COMPARE")")"
+}
+
+listed_files() {
+  answer "$COMPARE" "$1"
+  answer "GET /repos/owner/repo/pulls/main/factory/issue-7" '{"number": 41}'
+  branch_diff '+x\n'
+  answer "$PULL" '{"number": 41, "state": "open"}'
 }
 
 check_branch() {
@@ -591,7 +674,7 @@ check_branch
 expect_status 0
 expect_output "result=ok"
 expect_output "files=6"
-expect_log "api repos/owner/repo/compare/main...factory/issue-7"
+expect_log "curl $COMPARE"
 end
 
 begin "a fix that committed nothing leaves the branch unchanged"
@@ -604,7 +687,7 @@ end
 
 begin "a fix that landed on another commit than the one it started from is not trusted"
 compare "src/main/java/A.java"
-jq '.commits[-1] += {parents: [{sha: "3333333333333333333333333333333333333333"}], author: {login: "claude[bot]"}}' "$STUB_GH_DIR/api-compare" > "$CASE_DIR/c.json" && mv "$CASE_DIR/c.json" "$STUB_GH_DIR/api-compare"
+newest_commit 3333333333333333333333333333333333333333 factory@forgejo.invalid
 run "$IMPLEMENT/check-branch.sh" --repo owner/repo --branch factory/issue-7 --pr 41 --out "$CASE_DIR/out" \
   --before 1111111111111111111111111111111111111111
 expect_status 0
@@ -613,7 +696,7 @@ end
 
 begin "a newest commit by someone else after a fix is not trusted"
 compare "src/main/java/A.java"
-jq '.commits[-1] += {parents: [{sha: "1111111111111111111111111111111111111111"}], author: {login: "owner"}}' "$STUB_GH_DIR/api-compare" > "$CASE_DIR/c.json" && mv "$CASE_DIR/c.json" "$STUB_GH_DIR/api-compare"
+newest_commit 1111111111111111111111111111111111111111 owner@example.com
 run "$IMPLEMENT/check-branch.sh" --repo owner/repo --branch factory/issue-7 --pr 41 --out "$CASE_DIR/out" \
   --before 1111111111111111111111111111111111111111
 expect_status 0
@@ -622,7 +705,7 @@ end
 
 begin "a fix that committed something is checked as usual"
 compare "src/main/java/A.java" "infra/deploy.sh"
-jq '.commits[-1] += {parents: [{sha: "1111111111111111111111111111111111111111"}], author: {login: "claude[bot]"}}' "$STUB_GH_DIR/api-compare" > "$CASE_DIR/c.json" && mv "$CASE_DIR/c.json" "$STUB_GH_DIR/api-compare"
+newest_commit 1111111111111111111111111111111111111111 factory@forgejo.invalid
 run "$IMPLEMENT/check-branch.sh" --repo owner/repo --branch factory/issue-7 --pr 41 --out "$CASE_DIR/out" \
   --before 1111111111111111111111111111111111111111
 expect_status 0
@@ -631,7 +714,7 @@ end
 
 begin "an unchanged branch whose pull request was closed is closed"
 compare "src/main/java/A.java"
-echo '{"number": 41, "state": "closed"}' > "$STUB_GH_DIR/api-pull"
+answer "$PULL" '{"number": 41, "state": "closed"}'
 run "$IMPLEMENT/check-branch.sh" --repo owner/repo --branch factory/issue-7 --pr 41 --out "$CASE_DIR/out" \
   --before 2222222222222222222222222222222222222222
 expect_output "result=closed"
@@ -671,20 +754,14 @@ expect_file_has "$CASE_DIR/out/outside.txt" "infra/deploy.sh"
 end
 
 begin "a file name with a line break in it cannot pass as two allowed names"
-jq -cn '{commits: [{sha: "a"}, {sha: "b"}], files: [{filename: "infra/x\nsrc/evil.sh", status: "added"}]}' > "$CASE_DIR/gh/api-compare"
-printf '+x\n' > "$CASE_DIR/gh/api-compare-diff"
-printf '+x\n' > "$CASE_DIR/gh/api-commit-diff"
-echo '{"number": 41, "state": "open"}' > "$CASE_DIR/gh/api-pull"
+listed_files "$(jq -cn '{commits: [{sha: "a"}, {sha: "b"}], files: [{filename: "infra/x\nsrc/evil.sh", status: "added"}]}')"
 check_branch
 expect_output "result=outside"
 if [ "$(wc -l < "$CASE_DIR/out/outside.txt" | tr -d ' ')" -ne 1 ]; then fail "the name was split over lines"; fi
 end
 
 begin "a file name with a line break in it is outside even under an allowed place"
-jq -cn '{commits: [{sha: "a"}, {sha: "b"}], files: [{filename: "src/a\nb.java", status: "added"}]}' > "$CASE_DIR/gh/api-compare"
-printf '+x\n' > "$CASE_DIR/gh/api-compare-diff"
-printf '+x\n' > "$CASE_DIR/gh/api-commit-diff"
-echo '{"number": 41, "state": "open"}' > "$CASE_DIR/gh/api-pull"
+listed_files "$(jq -cn '{commits: [{sha: "a"}, {sha: "b"}], files: [{filename: "src/a\nb.java", status: "added"}]}')"
 check_branch
 expect_output "result=outside"
 end
@@ -708,30 +785,30 @@ end
 
 begin "a pull request closed while the agent worked is reported as closed"
 compare "src/main/java/A.java"
-echo '{"number": 41, "state": "closed"}' > "$STUB_GH_DIR/api-pull"
+answer "$PULL" '{"number": 41, "state": "closed"}'
 check_branch
 expect_output "result=closed"
 end
 
 begin "a pull request whose state cannot be read is failed"
 compare "src/main/java/A.java"
-echo 1 > "$STUB_GH_DIR/api-pull.exit"
+fails "$PULL"
 check_branch
 expect_output "result=failed"
 end
 
 begin "the token in a commit that a later commit took out again is still found"
 compare "src/main/java/A.java"
-printf '+String key = "claude-secret-value";\n' > "$STUB_GH_DIR/api-commit-diff"
+printf '+String key = "claude-secret-value";\n' > "$(key "GET /repos/owner/repo/git/commits/1111111111111111111111111111111111111111.diff")"
 export CLAUDE_CODE_OAUTH_TOKEN="claude-secret-value"
 check_branch
 expect_output "result=token"
-expect_log "api repos/owner/repo/commits/"
+expect_log "curl GET /repos/owner/repo/git/commits/1111111111111111111111111111111111111111.diff"
 end
 
 begin "a commit that cannot be read is failed, not ok"
 compare "src/main/java/A.java"
-echo 1 > "$STUB_GH_DIR/api-commit-diff.exit"
+fails "GET /repos/owner/repo/git/commits/2222222222222222222222222222222222222222.diff"
 export CLAUDE_CODE_OAUTH_TOKEN="claude-secret-value"
 check_branch
 expect_output "result=failed"
@@ -747,10 +824,7 @@ for BROKEN in $'claude-secret\n-value' $'claude-secret-value\n\n' "claude secret
 done
 
 begin "more commits than can be read one by one is not ok"
-jq -cn '{commits: [range(0; 60) | {sha: ("c" + (. | tostring))}], files: [{filename: "src/A.java", status: "added"}]}' > "$CASE_DIR/gh/api-compare"
-printf '+x\n' > "$CASE_DIR/gh/api-compare-diff"
-printf '+x\n' > "$CASE_DIR/gh/api-commit-diff"
-echo '{"number": 41, "state": "open"}' > "$CASE_DIR/gh/api-pull"
+listed_files "$(jq -cn '{commits: [range(0; 60) | {sha: ("c" + (. | tostring))}], files: [{filename: "src/A.java", status: "added"}]}')"
 export CLAUDE_CODE_OAUTH_TOKEN="claude-secret-value"
 check_branch
 expect_output "result=too-many"
@@ -758,7 +832,7 @@ end
 
 begin "the Claude token's text in the change is found, and not repeated"
 compare "src/main/java/A.java"
-printf 'diff --git a/src/A b/src/A\n+String key = "claude-secret-value";\n' > "$STUB_GH_DIR/api-compare-diff"
+branch_diff 'diff --git a/src/A b/src/A\n+String key = "claude-secret-value";\n'
 export CLAUDE_CODE_OAUTH_TOKEN="claude-secret-value"
 check_branch
 expect_output "result=token"
@@ -767,8 +841,7 @@ end
 
 begin "the token in a commit message alone is found"
 compare "src/main/java/A.java"
-jq -c '.commits[1].commit = {message: "fix: use claude-secret-value"}' "$STUB_GH_DIR/api-compare" > "$CASE_DIR/with-message.json"
-cp "$CASE_DIR/with-message.json" "$STUB_GH_DIR/api-compare"
+answer "$COMPARE" "$(jq -c '.commits[1].commit = {message: "fix: use claude-secret-value"}' "$(key "$COMPARE")")"
 export CLAUDE_CODE_OAUTH_TOKEN="claude-secret-value"
 check_branch
 expect_output "result=token"
@@ -777,7 +850,7 @@ end
 
 begin "the token is looked for before the places"
 compare ".github/workflows/ci.yml"
-printf '+claude-secret-value\n' > "$STUB_GH_DIR/api-compare-diff"
+branch_diff '+claude-secret-value\n'
 export CLAUDE_CODE_OAUTH_TOKEN="claude-secret-value"
 check_branch
 expect_output "result=token"
@@ -791,7 +864,7 @@ end
 
 begin "a comparison that cannot be read is failed"
 compare "src/main/java/A.java"
-echo 1 > "$STUB_GH_DIR/api-compare.exit"
+fails "$COMPARE"
 check_branch
 expect_status 0
 expect_output "result=failed"
@@ -799,17 +872,14 @@ end
 
 begin "a diff that cannot be read is failed, not ok"
 compare "src/main/java/A.java"
-echo 1 > "$STUB_GH_DIR/api-compare-diff.exit"
+fails "GET /repos/owner/repo/pulls/41.diff"
 export CLAUDE_CODE_OAUTH_TOKEN="claude-secret-value"
 check_branch
 expect_output "result=failed"
 end
 
-begin "three hundred files is more than GitHub lists and is not ok"
-jq -cn '{commits: [{sha: "a"}, {sha: "b"}], files: [range(0; 300) | {filename: ("src/F" + (. | tostring) + ".java"), status: "added"}]}' > "$CASE_DIR/gh/api-compare"
-printf '+x\n' > "$CASE_DIR/gh/api-compare-diff"
-printf '+x\n' > "$CASE_DIR/gh/api-commit-diff"
-echo '{"number": 41, "state": "open"}' > "$CASE_DIR/gh/api-pull"
+begin "three hundred files is more than the forge lists and is not ok"
+listed_files "$(jq -cn '{commits: [{sha: "a"}, {sha: "b"}], files: [range(0; 300) | {filename: ("src/F" + (. | tostring) + ".java"), status: "added"}]}')"
 check_branch
 expect_output "result=too-many"
 end
@@ -880,11 +950,19 @@ report() {
   run "$IMPLEMENT/report.sh" "$@"
 }
 
+pr_head() {
+  answer "GET /repos/owner/repo/pulls/41" "{\"number\": 41, \"state\": \"closed\", \"merged\": false, \"head\": {\"sha\": \"$1\"}}"
+}
+
+branch_head() {
+  answer "GET /repos/owner/repo/branches/factory/issue-7" "{\"name\": \"factory/issue-7\", \"commit\": {\"id\": \"$1\"}}"
+}
+
 for REASON in not-owner-label not-owner-issue closed no-label empty-spec failed; do
   begin "a refusal is said on the issue: $REASON"
   report refuse --repo owner/repo --issue 7 --reason "$REASON"
   expect_status 0
-  expect_log "issue comment 7 --repo owner/repo --body-file"
+  expect_log "curl POST /repos/owner/repo/issues/7/comments "
   if [ -z "$(body_of 'issue comment 7')" ]; then fail "the comment is empty"; fi
   end
 done
@@ -898,7 +976,7 @@ end
 begin "a full line puts the issue in it and names the open pull requests"
 report refuse --repo owner/repo --issue 7 --reason full --open "12 14"
 expect_status 0
-expect_log "issue edit 7 --repo owner/repo --add-label queued"
+expect_log "$(labels_on 7 queued)"
 BODY=$(body_of 'issue comment 7')
 case "$BODY" in *"2 factory pull requests are open (#12, #14)"*) ;; *) fail "the comment does not name the open pull requests: $BODY" ;; esac
 case "$BODY" in *"Starts by itself when one is merged or closed. Remove \`approved\` to take it out of the line."*) ;; *) fail "the comment does not say how the line works" ;; esac
@@ -925,9 +1003,9 @@ end
 begin "no change: the pull request is closed, the branch deleted, the issue told"
 report empty --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7 --agent failure
 expect_status 0
-expect_log "pr close 41 --repo owner/repo"
-expect_log "api -X DELETE repos/owner/repo/git/refs/heads/factory/issue-7"
-expect_log "issue comment 7 --repo owner/repo"
+expect_log "curl PATCH /repos/owner/repo/pulls/41 {\"state\":\"closed\"}"
+expect_log "curl DELETE /repos/owner/repo/branches/factory/issue-7"
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
 BODY=$(body_of 'issue comment 7')
 case "$BODY" in *"no change"*) ;; *) fail "the issue is not told that nothing was written" ;; esac
 case "$BODY" in *"ended with an error"*) ;; *) fail "the issue is not told that the agent's run failed" ;; esac
@@ -946,8 +1024,8 @@ begin "files outside the allowed places: needs-human and the files named safely"
 printf '%s\n' '.github/workflows/ci.yml' 'infra/`x` @someone <b>.sh' > "$CASE_DIR/outside.txt"
 report outside --repo owner/repo --issue 7 --pr 41 --files "$CASE_DIR/outside.txt"
 expect_status 0
-expect_log "pr edit 41 --repo owner/repo --add-label needs-human"
-expect_log "pr comment 41 --repo owner/repo"
+expect_log "$(labels_on 41 needs-human)"
+expect_log "curl POST /repos/owner/repo/issues/41/comments "
 BODY=$(body_of 'pr comment 41')
 case "$BODY" in *".github/workflows/ci.yml"*) ;; *) fail "the comment does not name the file" ;; esac
 # shellcheck disable=SC2016
@@ -955,8 +1033,8 @@ case "$BODY" in *'(`src/`, `frontend/src/`, `frontend/e2e/`, `http/`, `docs/`)'*
 # shellcheck disable=SC2016
 case "$BODY" in *'`x`'*|*"<b>"*) fail "a file name was not made harmless" ;; esac
 if printf '%s\n' "$BODY" | grep -qE '(^|[^`a-zA-Z0-9/])@someone'; then fail "a file name became a mention"; fi
-expect_log "issue comment 7 --repo owner/repo"
-expect_log "pr edit 41 --repo owner/repo --remove-label building"
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
+expect_log "$(label_off 41 building)"
 end
 
 begin "a long list of files outside is cut short"
@@ -970,8 +1048,8 @@ end
 begin "the token in the change: the branch goes first, then the words"
 report token --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7
 expect_status 0
-expect_log "api -X DELETE repos/owner/repo/git/refs/heads/factory/issue-7"
-expect_order "-X DELETE" "issue comment 7"
+expect_log "curl DELETE /repos/owner/repo/branches/factory/issue-7"
+expect_order "curl DELETE /repos/owner/repo/branches/factory/issue-7" "curl POST /repos/owner/repo/issues/7/comments "
 case "$(body_of 'issue comment 7')" in *"token"*) ;; *) fail "the issue is not told about the token" ;; esac
 end
 
@@ -982,28 +1060,28 @@ BODY=$(body_of 'issue comment 7')
 for PART in "#41" "claude-sonnet-5-5" "14 turns" "93 s" "0.42" "2 refused"; do
   case "$BODY" in *"$PART"*) ;; *) fail "the comment lacks: $PART" ;; esac
 done
-expect_no_log "needs-human"
-expect_log "pr edit 41 --repo owner/repo --remove-label building"
+expect_no_log "[$(label_id needs-human)]"
+expect_log "$(label_off 41 building)"
 end
 
 begin "a finished run with screenshots links them on the issue and on the pull request"
-report finished --repo owner/repo --issue 7 --pr 41 --model m --agent success --turns 1 --cost 0.1 --seconds 5 --denials 0 --shots https://github.com/owner/repo/actions/runs/123/artifacts/456
+report finished --repo owner/repo --issue 7 --pr 41 --model m --agent success --turns 1 --cost 0.1 --seconds 5 --denials 0 --shots https://forge.test/owner/repo/actions/runs/123/artifacts/screenshots
 expect_status 0
 for WHERE in 'issue comment 7' 'pr comment 41'; do
-  case "$(body_of "$WHERE")" in *"(https://github.com/owner/repo/actions/runs/123/artifacts/456)"*) ;; *) fail "no link in: $WHERE" ;; esac
+  case "$(body_of "$WHERE")" in *"(https://forge.test/owner/repo/actions/runs/123/artifacts/screenshots)"*) ;; *) fail "no link in: $WHERE" ;; esac
 done
 end
 
 begin "a finished run without screenshots says nothing on the pull request"
 report finished --repo owner/repo --issue 7 --pr 41 --model m --agent success --turns 1 --cost 0.1 --seconds 5 --denials 0
 expect_status 0
-expect_no_log "pr comment"
+expect_no_log "/issues/41/comments"
 end
 
-begin "a screenshots link that is not a GitHub artifact is refused"
+begin "a screenshots link that is not an artifact on the forge is refused"
 report finished --repo owner/repo --issue 7 --pr 41 --model m --agent success --turns 1 --cost 0.1 --seconds 5 --denials 0 --shots 'https://evil.example/x'
 expect_status 2
-expect_no_log "comment"
+expect_no_log "/comments"
 end
 
 begin "a fix is reported on the pull request with its numbers, and the round goes on"
@@ -1013,24 +1091,26 @@ BODY=$(body_of 'pr comment 41')
 for PART in "Fix agent" "claude-sonnet-5-5" "9 turns" "40 s" "0.2" "0 refused"; do
   case "$BODY" in *"$PART"*) ;; *) fail "the comment lacks: $PART" ;; esac
 done
-expect_log "pr edit 41 --repo owner/repo --remove-label building --remove-label needs-fix"
-expect_no_log "needs-human"
-expect_no_log "issue comment"
+expect_log "$(label_off 41 building)"
+expect_log "$(label_off 41 needs-fix)"
+expect_no_log "[$(label_id needs-human)]"
+expect_no_log "/issues/7/comments"
 end
 
 begin "a fix whose run ended in an error after its commit is marked needs-human"
 report fixed --repo owner/repo --issue 7 --pr 41 --model m --agent failure --turns 9 --cost 0.2 --seconds 40 --denials 0
 expect_status 0
-expect_log "pr edit 41 --repo owner/repo --add-label needs-human"
-expect_log "issue edit 7 --repo owner/repo --add-label needs-human"
+expect_log "$(labels_on 41 needs-human)"
+expect_log "$(labels_on 7 needs-human)"
 end
 
 begin "a fix that committed nothing: needs-human on both, the round cannot go on"
 report unchanged --repo owner/repo --issue 7 --pr 41 --agent success
 expect_status 0
-expect_log "pr edit 41 --repo owner/repo --add-label needs-human"
-expect_log "issue edit 7 --repo owner/repo --add-label needs-human"
-expect_log "pr edit 41 --repo owner/repo --remove-label building --remove-label needs-fix"
+expect_log "$(labels_on 41 needs-human)"
+expect_log "$(labels_on 7 needs-human)"
+expect_log "$(label_off 41 building)"
+expect_log "$(label_off 41 needs-fix)"
 case "$(body_of 'issue comment 7')" in *"#41"*) ;; *) fail "the issue is not pointed to the pull request" ;; esac
 case "$(body_of 'pr comment 41')" in *"Fix agent"*"committed nothing"*) ;; *) fail "the pull request is not told" ;; esac
 end
@@ -1052,26 +1132,26 @@ end
 begin "a moved branch is reported and needs a human"
 report moved --repo owner/repo --issue 7 --pr 41
 expect_status 0
-expect_log "pr edit 41 --repo owner/repo --add-label needs-human"
-expect_log "issue edit 7 --repo owner/repo --add-label needs-human"
+expect_log "$(labels_on 41 needs-human)"
+expect_log "$(labels_on 7 needs-human)"
 case "$(body_of 'pr comment 41')" in *"Fix agent"*) ;; *) fail "the pull request is not told" ;; esac
 end
 
 begin "a pull request closed while the agent worked: branch deleted, the issue told"
-echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" > "$STUB_GH_DIR/pr-view"
-echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" > "$STUB_GH_DIR/api-ref-branch"
+pr_head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+branch_head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 report closed --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7
 expect_status 0
-expect_log "pr view 41 --repo owner/repo --json headRefOid --jq .headRefOid"
-expect_log "api repos/owner/repo/git/ref/heads/factory/issue-7 --jq .object.sha"
-expect_log "api -X DELETE repos/owner/repo/git/refs/heads/factory/issue-7"
-expect_log "issue comment 7 --repo owner/repo"
+expect_log "curl GET /repos/owner/repo/pulls/41"
+expect_log "curl GET /repos/owner/repo/branches/factory/issue-7"
+expect_log "curl DELETE /repos/owner/repo/branches/factory/issue-7"
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
 case "$(body_of 'issue comment 7')" in *"closed"*) ;; *) fail "the issue is not told" ;; esac
 end
 
 begin "closed: a branch that now belongs to a newer pull request is kept"
-echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" > "$STUB_GH_DIR/pr-view"
-echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" > "$STUB_GH_DIR/api-ref-branch"
+pr_head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+branch_head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 report closed --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7
 expect_status 0
 expect_no_log "DELETE"
@@ -1085,59 +1165,60 @@ expect_no_log "DELETE"
 end
 
 begin "closed: a branch whose newest commit cannot be read is kept"
-echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" > "$STUB_GH_DIR/pr-view"
+pr_head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+fails "GET /repos/owner/repo/branches/factory/issue-7"
 report closed --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7
 expect_status 0
 expect_no_log "DELETE"
 end
 
 begin "the token: when the branch cannot be deleted the issue is still told, and the report fails"
-echo 1 > "$STUB_GH_DIR/api-delete-ref.exit"
+fails "DELETE /repos/owner/repo/branches/factory/issue-7"
 report token --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_log "issue comment 7 --repo owner/repo"
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
 case "$(body_of 'issue comment 7')" in *"could not be deleted"*) ;; *) fail "the issue is not told the branch is still there" ;; esac
 end
 
 begin "files outside: when the label cannot be set the files are still named, and the report fails"
 printf '%s\n' 'infra/deploy.sh' > "$CASE_DIR/outside.txt"
-echo 1 > "$STUB_GH_DIR/pr-edit.exit"
+fails "POST /repos/owner/repo/issues/41/labels"
 report outside --repo owner/repo --issue 7 --pr 41 --files "$CASE_DIR/outside.txt"
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
 case "$(body_of 'pr comment 41')" in *"infra/deploy.sh"*) ;; *) fail "the files are not named" ;; esac
-expect_log "issue comment 7 --repo owner/repo"
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
 end
 
 begin "no change: when the pull request cannot be closed the branch is still deleted and the issue told"
-echo 1 > "$STUB_GH_DIR/pr-close.exit"
+fails "PATCH /repos/owner/repo/pulls/41"
 report empty --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7 --agent success
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
-expect_log "api -X DELETE repos/owner/repo/git/refs/heads/factory/issue-7"
-expect_log "issue comment 7 --repo owner/repo"
+expect_log "curl DELETE /repos/owner/repo/branches/factory/issue-7"
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
 end
 
 begin "a run that ended in an error after a commit is marked needs-human"
 report finished --repo owner/repo --issue 7 --pr 41 --model claude-sonnet-5-5 --agent failure --turns 3 --cost 0.1 --seconds 20 --denials 0
 expect_status 0
-expect_log "pr edit 41 --repo owner/repo --add-label needs-human"
+expect_log "$(labels_on 41 needs-human)"
 case "$(body_of 'issue comment 7')" in *"incomplete"*) ;; *) fail "the issue is not told the work may be incomplete" ;; esac
 end
 
 begin "a too-large change is marked needs-human"
 report too-many --repo owner/repo --issue 7 --pr 41
 expect_status 0
-expect_log "pr edit 41 --repo owner/repo --add-label needs-human"
-expect_log "issue comment 7 --repo owner/repo"
-expect_log "pr edit 41 --repo owner/repo --remove-label building"
+expect_log "$(labels_on 41 needs-human)"
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
+expect_log "$(label_off 41 building)"
 end
 
 begin "a change that could not be read back is marked needs-human and stays unjudged"
 report unchecked --repo owner/repo --issue 7 --pr 41
 expect_status 0
-expect_log "pr edit 41 --repo owner/repo --add-label needs-human"
-expect_no_log "--remove-label building"
-expect_log "pr comment 41 --repo owner/repo"
-expect_log "issue comment 7 --repo owner/repo"
+expect_log "$(labels_on 41 needs-human)"
+expect_no_log "$(label_off 41 building)"
+expect_log "curl POST /repos/owner/repo/issues/41/comments "
+expect_log "curl POST /repos/owner/repo/issues/7/comments "
 end
 
 for JUNK in "--turns 1;id" "--cost \$(id)" "--seconds 9x" "--denials -1" "--pr 0" "--pr 41;id" "--model a b" "--agent maybe"; do
@@ -1149,8 +1230,8 @@ for JUNK in "--turns 1;id" "--cost \$(id)" "--seconds 9x" "--denials -1" "--pr 0
   end
 done
 
-begin "when GitHub refuses a comment the report fails"
-echo 1 > "$STUB_GH_DIR/issue-comment.exit"
+begin "when the forge refuses a comment the report fails"
+fails "POST /repos/owner/repo/issues/7/comments"
 report refuse --repo owner/repo --issue 7 --reason closed
 if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
 end
@@ -1165,7 +1246,7 @@ echo "fix/prompt.sh"
 
 FIX=$(dirname "$HERE")/fix
 
-answer() {
+findings_file() {
   printf '%s' "$1" > "$CASE_DIR/answer.json"
 }
 
@@ -1175,7 +1256,7 @@ fix_prompt() {
 
 begin "review findings become the fix agent's prompt, after the spec"
 issue OPEN owner factory
-answer '{"reviewed":true,"summary":"s","findings":[{"severity":"major","rule":"no-test","file":"src/main/java/A.java","line":12,"what":"The new endpoint has no test.","why":"No test calls it."},{"severity":"critical","rule":"security","file":"src/main/java/B.java","line":null,"what":"Another user reads the entry.","why":"No owner check."}]}'
+findings_file '{"reviewed":true,"summary":"s","findings":[{"severity":"major","rule":"no-test","file":"src/main/java/A.java","line":12,"what":"The new endpoint has no test.","why":"No test calls it."},{"severity":"critical","rule":"security","file":"src/main/java/B.java","line":null,"what":"Another user reads the entry.","why":"No owner check."}]}'
 fix_prompt --findings "$CASE_DIR/answer.json"
 expect_status 0
 expect_output "ready=yes"
@@ -1199,6 +1280,34 @@ expect_file_has "$CASE_DIR/out/prompt.md" "log line 701"
 if grep -q "log line 700$" "$CASE_DIR/out/prompt.md"; then fail "more than the last 300 lines of the log"; fi
 end
 
+begin "a red CI without a log points the agent to the run"
+issue OPEN owner factory
+: > "$CASE_DIR/ci.log"
+fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend --ci-url https://forge.test/owner/repo/actions/runs/9
+expect_status 0
+expect_output "ready=yes"
+expect_file_has "$CASE_DIR/out/prompt.md" "The job \`backend\` failed."
+expect_file_has "$CASE_DIR/out/prompt.md" "https://forge.test/owner/repo/actions/runs/9"
+expect_file_has "$CASE_DIR/out/prompt.md" "Its log could not be read"
+expect_file_lacks "$CASE_DIR/out/prompt.md" "~~~~"
+end
+
+begin "a red CI without a log or a run address still gives a prompt"
+issue OPEN owner factory
+: > "$CASE_DIR/ci.log"
+fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend
+expect_status 0
+expect_output "ready=yes"
+expect_file_has "$CASE_DIR/out/prompt.md" "Its log could not be read"
+end
+
+begin "a run address that is not a plain web address is refused"
+issue OPEN owner factory
+printf 'x\n' > "$CASE_DIR/ci.log"
+fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend --ci-url 'javascript:alert(1)'
+expect_status 2
+end
+
 begin "control characters in the log are dropped"
 issue OPEN owner factory
 printf 'ok \033[31mred\033[0m end\n' > "$CASE_DIR/ci.log"
@@ -1209,7 +1318,7 @@ end
 
 begin "an issue written by someone else gives no prompt"
 issue OPEN stranger factory
-answer '{"reviewed":true,"summary":"s","findings":[]}'
+findings_file '{"reviewed":true,"summary":"s","findings":[]}'
 fix_prompt --findings "$CASE_DIR/answer.json"
 expect_status 0
 expect_output "ready=no"
@@ -1217,8 +1326,8 @@ if [ -s "$CASE_DIR/out/prompt.md" ]; then fail "a prompt was written"; fi
 end
 
 begin "an issue that cannot be read gives no prompt"
-echo 1 > "$STUB_GH_DIR/issue-view.exit"
-answer '{"reviewed":true,"summary":"s","findings":[]}'
+fails "$ISSUE"
+findings_file '{"reviewed":true,"summary":"s","findings":[]}'
 fix_prompt --findings "$CASE_DIR/answer.json"
 expect_status 0
 expect_output "ready=no"
@@ -1226,7 +1335,7 @@ end
 
 begin "findings that are not the review's answer give no prompt"
 issue OPEN owner factory
-answer 'looks fine'
+findings_file 'looks fine'
 fix_prompt --findings "$CASE_DIR/answer.json"
 expect_status 0
 expect_output "ready=no"

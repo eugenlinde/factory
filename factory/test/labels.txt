@@ -1,0 +1,17 @@
+approved
+factory
+building
+review-round-1
+review-round-2
+review-round-3
+needs-fix
+review-passed
+attempt-1
+attempt-2
+needs-analysis
+needs-human
+needs-info
+queued
+spec-ready
+enhancement
+bug

@@ -7,6 +7,9 @@ FACTORY=$(dirname "$HERE")
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+HEAD_SHA=0123456789abcdef0123456789abcdef01234567
+OTHER_SHA=fedcba9876543210fedcba9876543210fedcba98
+
 PASSED=0
 FAILED=0
 CASE=""
@@ -20,8 +23,40 @@ begin() {
   CASE_DIR="$WORK/$RANDOM$RANDOM"
   mkdir -p "$CASE_DIR"
   : > "$CASE_DIR/stub.log"
-  unset STUB_PR_JSON STUB_ISSUE_JSON STUB_GH_FAIL_ON STUB_COMMIT_LINE
-  export STUB_LOG="$CASE_DIR/stub.log"
+  unset STUB_PR_JSON STUB_ISSUE_JSON STUB_API_FAIL_ON STUB_API_DIR
+  export STUB_LOG="$CASE_DIR/stub.log" GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
+  export STUB_PR_COMMITS
+  STUB_PR_COMMITS=$(commits "$HEAD_SHA" factory@forgejo.invalid)
+}
+
+commits() {
+  jq -cn --arg sha "$1" --arg email "$2" '[{sha: "1111111111111111111111111111111111111111", commit: {author: {email: "factory@forgejo.invalid"}}},
+    {sha: $sha, commit: {author: {email: $email}}}]'
+}
+
+label_id() {
+  grep -nxF -- "$1" "$HERE/labels.txt" | cut -d: -f1
+}
+
+comment_call() {
+  echo "curl POST /repos/o/r/issues/$1/comments $(jq -cn --arg body "$2" '{body: $body}')"
+}
+
+labels_read() {
+  echo "curl GET /repos/o/r/labels?limit=50&page=1"
+}
+
+label_off() {
+  echo "curl DELETE /repos/o/r/issues/$1/labels/$(label_id "$2")"
+}
+
+labels_on() {
+  local number=$1 name ids=""
+  shift
+  for name in "$@"; do
+    ids+="${ids:+,}$(label_id "$name")"
+  done
+  echo "curl POST /repos/o/r/issues/$number/labels {\"labels\":[$ids]}"
 }
 
 run() {
@@ -275,35 +310,31 @@ expect_status 2
 end
 
 STATE="$FACTORY/state.sh"
-HEAD_SHA=0123456789abcdef0123456789abcdef01234567
-OTHER_SHA=fedcba9876543210fedcba9876543210fedcba98
 
 pr_json() {
-  local issues=$1 labels="" name
+  local issues=$1 labels="[]" name
   shift
-  local state=${PR_STATE:-OPEN}
   for name in "$@"; do
-    [ -n "$labels" ] && labels+=","
-    labels+="{\"name\":\"$name\"}"
+    labels=$(jq -c --arg name "$name" '. + [{name: $name}]' <<< "$labels")
   done
-  local refs="" n
+  local body="" n
   for n in $issues; do
-    [ -n "$refs" ] && refs+=","
     case $n in
-      */*) refs+="{\"number\":${n##*#},\"url\":\"https://github.com/${n%%#*}/issues/${n##*#}\"}" ;;
-      *) refs+="{\"number\":$n,\"url\":\"https://github.com/o/r/issues/$n\"}" ;;
+      */*) body+="Closes $n"$'\n' ;;
+      *) body+="Closes #$n"$'\n' ;;
     esac
   done
-  echo "{\"state\":\"$state\",\"labels\":[$labels],\"closingIssuesReferences\":[$refs],\"headRefOid\":\"${PR_HEAD:-$HEAD_SHA}\"}"
+  jq -cn --arg state "${PR_STATE:-OPEN}" --argjson labels "$labels" --arg body "$body" --arg head "${PR_HEAD:-$HEAD_SHA}" \
+    '{number: 12, state: (if $state == "OPEN" then "open" else "closed" end), merged: ($state == "MERGED"), labels: $labels, body: $body,
+      head: {sha: $head, ref: "factory/issue-7", repo: {full_name: "o/r"}}, base: {ref: "main", repo: {full_name: "o/r"}}}'
 }
 
 issue_json() {
-  local labels="" name
+  local labels="[]" name
   for name in "$@"; do
-    [ -n "$labels" ] && labels+=","
-    labels+="{\"name\":\"$name\"}"
+    labels=$(jq -c --arg name "$name" '. + [{name: $name}]' <<< "$labels")
   done
-  echo "{\"labels\":[$labels]}"
+  jq -cn --argjson labels "$labels" '{number: 7, state: "open", labels: $labels}'
 }
 
 begin "state_normal"
@@ -316,8 +347,8 @@ expect_output "factory=true"
 expect_output "round=2"
 expect_output "issue=7"
 expect_output "attempt=1"
-expect_log "gh pr view 12 --repo o/r --json state,labels,closingIssuesReferences,headRefOid"
-expect_log "gh issue view 7 --repo o/r --json labels"
+expect_log "curl GET /repos/o/r/pulls/12"
+expect_log "curl GET /repos/o/r/issues/7"
 end
 
 begin "state_attempt_2"
@@ -335,7 +366,7 @@ STUB_PR_JSON=$(pr_json 7 review-round-1)
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
 expect_output "factory=false"
-expect_log_exactly "gh pr view 12 --repo o/r --json state,labels,closingIssuesReferences,headRefOid"
+expect_log_exactly "curl GET /repos/o/r/pulls/12"
 end
 
 begin "state_no_round"
@@ -389,8 +420,8 @@ expect_status 3
 expect_output "error=many-attempt-labels"
 end
 
-begin "state_gh_fails"
-export STUB_GH_FAIL_ON="pr view"
+begin "state_forge_fails"
+export STUB_API_FAIL_ON="GET /repos/o/r/pulls/12"
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 1
 end
@@ -401,7 +432,7 @@ STUB_PR_JSON=$(PR_STATE=CLOSED pr_json 7 factory review-round-3)
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
 expect_output "open=false"
-expect_log_exactly "gh pr view 12 --repo o/r --json state,labels,closingIssuesReferences,headRefOid"
+expect_log_exactly "curl GET /repos/o/r/pulls/12"
 end
 
 begin "state_merged_pr"
@@ -418,7 +449,7 @@ STUB_PR_JSON=$(pr_json "other/repo#7" factory review-round-1)
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 3
 expect_output "error=no-linked-issue"
-expect_no_log "gh issue view"
+expect_no_log "GET /repos/o/r/issues/"
 end
 
 begin "state_other_repo_issue_plus_own"
@@ -437,7 +468,7 @@ STUB_ISSUE_JSON=$(issue_json)
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
 expect_output "act=yes"
-expect_log "gh api repos/o/r/commits/$HEAD_SHA --jq (.author.login // \"\") + \" \" + (.commit.verification.verified | tostring)"
+expect_log "curl GET /repos/o/r/pulls/12/commits?verification=false&files=false&limit=50&page=1"
 end
 
 begin "state_needs_human_stops"
@@ -447,8 +478,8 @@ run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
 expect_output "act=no"
 expect_output "reason=needs-human"
-expect_no_log "gh api"
-expect_no_log "gh issue view"
+expect_no_log "/commits"
+expect_no_log "GET /repos/o/r/issues/"
 end
 
 begin "state_review_passed_stops"
@@ -458,7 +489,7 @@ run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
 expect_output "act=no"
 expect_output "reason=review-passed"
-expect_no_log "gh api"
+expect_no_log "/commits"
 end
 
 begin "state_building_stops"
@@ -477,21 +508,23 @@ run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
 expect_output "act=no"
 expect_output "reason=moved-on"
-expect_no_log "gh api"
+expect_no_log "/commits"
 end
 
 begin "state_commit_by_someone_else_stops"
-export STUB_PR_JSON STUB_COMMIT_LINE="ownerone true"
+export STUB_PR_JSON
+STUB_PR_COMMITS=$(commits "$HEAD_SHA" ownerone@example.com)
 STUB_PR_JSON=$(pr_json 7 factory review-round-2)
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
 expect_output "act=no"
 expect_output "reason=not-the-app"
-expect_no_log "gh issue view"
+expect_no_log "GET /repos/o/r/issues/"
 end
 
-begin "state_unsigned_app_commit_stops"
-export STUB_PR_JSON STUB_COMMIT_LINE="claude[bot] false"
+begin "state_head_missing_from_the_commits_stops"
+export STUB_PR_JSON
+STUB_PR_COMMITS=$(commits "$OTHER_SHA" factory@forgejo.invalid)
 STUB_PR_JSON=$(pr_json 7 factory review-round-2)
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 0
@@ -499,11 +532,11 @@ expect_output "reason=not-the-app"
 end
 
 begin "state_commit_unreadable_fails"
-export STUB_PR_JSON STUB_GH_FAIL_ON="api"
+export STUB_PR_JSON STUB_API_FAIL_ON="GET */commits?*"
 STUB_PR_JSON=$(pr_json 7 factory review-round-2)
 run "$STATE" --repo o/r --pr 12 --head "$HEAD_SHA"
 expect_status 1
-expect_no_log "gh issue view"
+expect_no_log "GET /repos/o/r/issues/"
 end
 
 begin "state_bad_head_refused"
@@ -527,17 +560,21 @@ begin "apply_pass"
 apply 12 2 PASS
 expect_status 0
 expect_log_exactly \
-  "gh pr comment 12 --repo o/r --body S x" \
-  "gh pr edit 12 --repo o/r --remove-label needs-fix --add-label review-passed" \
-  "gh issue comment 7 --repo o/r --body **Review gate:** pull request #12 is ready for you (S x). Staging runs its newest green commit; try it there, then merge or close it."
+  "$(comment_call 12 "S x")" \
+  "$(labels_read)" \
+  "$(label_off 12 needs-fix)" \
+  "$(labels_on 12 review-passed)" \
+  "$(comment_call 7 "**Review gate:** pull request #12 is ready for you (S x). Staging runs its newest green commit; try it there, then merge or close it.")"
 end
 
 begin "apply_fix"
 apply 12 2 FIX
 expect_status 0
 expect_log_exactly \
-  "gh pr comment 12 --repo o/r --body S x" \
-  "gh pr edit 12 --repo o/r --remove-label review-round-2 --add-label review-round-3 --add-label needs-fix --add-label building"
+  "$(comment_call 12 "S x")" \
+  "$(labels_read)" \
+  "$(label_off 12 review-round-2)" \
+  "$(labels_on 12 review-round-3 needs-fix building)"
 end
 
 begin "apply_fix_round3_refused"
@@ -549,67 +586,77 @@ end
 begin "apply_rerun_review"
 apply 12 1 RERUN_REVIEW
 expect_status 0
-expect_log_exactly "gh pr comment 12 --repo o/r --body S x"
+expect_log_exactly "$(comment_call 12 "S x")"
 end
 
 begin "apply_scrap"
 apply 12 3 SCRAP
 expect_status 0
 expect_log_exactly \
-  "gh pr comment 12 --repo o/r --body S x" \
-  "gh pr close 12 --repo o/r --comment Scrapped by the review gate; the branch is deleted. This pull request keeps the diff and every review." \
-  "gh api -X DELETE repos/o/r/git/refs/heads/factory/issue-7" \
-  "gh issue edit 7 --repo o/r --add-label needs-human" \
-  "gh issue comment 7 --repo o/r --body **Review gate:** pull request #12 was scrapped (S x). Its branch is deleted; the closed pull request keeps the diff and every review. The automatic analysis and rebuild do not exist yet, so the factory stops on this issue."
+  "$(comment_call 12 "S x")" \
+  "$(comment_call 12 "Scrapped by the review gate; the branch is deleted. This pull request keeps the diff and every review.")" \
+  "curl PATCH /repos/o/r/pulls/12 {\"state\":\"closed\"}" \
+  "curl DELETE /repos/o/r/branches/factory/issue-7" \
+  "$(labels_read)" \
+  "$(labels_on 7 needs-human)" \
+  "$(comment_call 7 "**Review gate:** pull request #12 was scrapped (S x). Its branch is deleted; the closed pull request keeps the diff and every review. The automatic analysis and rebuild do not exist yet, so the factory stops on this issue.")"
 end
 
 begin "apply_scrap_branch_already_gone"
-export STUB_GH_FAIL_ON="api"
+export STUB_API_FAIL_ON="DELETE /repos/o/r/branches/*"
 apply 12 3 SCRAP
 expect_status 1
-expect_log "gh issue edit 7 --repo o/r --add-label needs-human"
-expect_log "gh issue comment 7 --repo o/r --body **Review gate:** pull request #12 was scrapped (S x). Its branch is deleted; the closed pull request keeps the diff and every review. The automatic analysis and rebuild do not exist yet, so the factory stops on this issue."
+expect_log "$(labels_on 7 needs-human)"
+expect_log "$(comment_call 7 "**Review gate:** pull request #12 was scrapped (S x). Its branch is deleted; the closed pull request keeps the diff and every review. The automatic analysis and rebuild do not exist yet, so the factory stops on this issue.")"
 end
 
 begin "apply_needs_human"
 apply 12 1 NEEDS_HUMAN
 expect_status 0
 expect_log_exactly \
-  "gh pr comment 12 --repo o/r --body S x" \
-  "gh pr edit 12 --repo o/r --add-label needs-human" \
-  "gh issue edit 7 --repo o/r --add-label needs-human" \
-  "gh issue comment 7 --repo o/r --body **Review gate:** pull request #12 needs you (S x). The factory does nothing more on it."
+  "$(comment_call 12 "S x")" \
+  "$(labels_read)" \
+  "$(labels_on 12 needs-human)" \
+  "$(labels_read)" \
+  "$(labels_on 7 needs-human)" \
+  "$(comment_call 7 "**Review gate:** pull request #12 needs you (S x). The factory does nothing more on it.")"
 end
 
 begin "apply_needs_human_no_issue"
 run "$APPLY" --repo o/r --pr 12 --issue 0 --round 1 --decision NEEDS_HUMAN --summary "S x"
 expect_status 0
 expect_log_exactly \
-  "gh pr comment 12 --repo o/r --body S x" \
-  "gh pr edit 12 --repo o/r --add-label needs-human"
+  "$(comment_call 12 "S x")" \
+  "$(labels_read)" \
+  "$(labels_on 12 needs-human)"
 end
 
 begin "apply_rebuild"
 apply 0 1 REBUILD
 expect_status 0
 expect_log_exactly \
-  "gh issue comment 7 --repo o/r --body S x" \
-  "gh issue edit 7 --repo o/r --remove-label needs-analysis --remove-label attempt-1 --add-label attempt-2"
+  "$(comment_call 7 "S x")" \
+  "$(labels_read)" \
+  "$(label_off 7 needs-analysis)" \
+  "$(label_off 7 attempt-1)" \
+  "$(labels_on 7 attempt-2)"
 end
 
 begin "apply_rebuild_needs_human"
 apply 0 1 NEEDS_HUMAN
 expect_status 0
 expect_log_exactly \
-  "gh issue comment 7 --repo o/r --body S x" \
-  "gh issue edit 7 --repo o/r --remove-label needs-analysis --add-label needs-human"
+  "$(comment_call 7 "S x")" \
+  "$(labels_read)" \
+  "$(label_off 7 needs-analysis)" \
+  "$(labels_on 7 needs-human)"
 end
 
 begin "apply_close_fails"
-export STUB_GH_FAIL_ON="pr close"
+export STUB_API_FAIL_ON="PATCH /repos/o/r/pulls/12"
 apply 12 3 SCRAP
 expect_status 1
-expect_no_log "gh issue edit"
+expect_no_log "/issues/7/labels"
 end
 
 RUN_GATE="$FACTORY/run-gate.sh"
@@ -624,7 +671,7 @@ STUB_PR_JSON=$(pr_json 7 enhancement)
 run_gate success "$(findings '[]')"
 expect_status 0
 expect_output "Not a factory PR, nothing to do"
-expect_log_exactly "gh pr view 12 --repo o/r --json state,labels,closingIssuesReferences,headRefOid"
+expect_log_exactly "curl GET /repos/o/r/pulls/12"
 end
 
 begin "run_gate_closed_pr"
@@ -633,8 +680,8 @@ STUB_PR_JSON=$(PR_STATE=CLOSED pr_json 7 factory review-round-3)
 run_gate success "$(findings '[{"severity":"major"}]')"
 expect_status 0
 expect_output "PR is not open, nothing to do"
-expect_no_log "gh pr comment"
-expect_no_log "gh issue"
+expect_no_log "POST /repos/o/r/issues/12/comments"
+expect_no_log "/issues/7"
 end
 
 begin "run_gate_fix"
@@ -643,8 +690,9 @@ STUB_PR_JSON=$(pr_json 7 factory review-round-1)
 STUB_ISSUE_JSON=$(issue_json attempt-1)
 run_gate success "$(findings '[{"severity":"major"},{"severity":"major"}]')"
 expect_status 0
-expect_log "gh pr comment 12 --repo o/r --body Round 1 · CI green · critical 0 · major 2 → fix"
-expect_log "gh pr edit 12 --repo o/r --remove-label review-round-1 --add-label review-round-2 --add-label needs-fix --add-label building"
+expect_log "$(comment_call 12 "Round 1 · CI green · critical 0 · major 2 → fix")"
+expect_log "$(label_off 12 review-round-1)"
+expect_log "$(labels_on 12 review-round-2 needs-fix building)"
 expect_output "decision=FIX"
 expect_output "issue=7"
 end
@@ -655,9 +703,10 @@ STUB_PR_JSON=$(pr_json 7 factory review-round-3)
 STUB_ISSUE_JSON=$(issue_json attempt-1)
 run_gate success "$(findings '[{"severity":"major"}]')"
 expect_status 0
-expect_log "gh pr close 12 --repo o/r --comment Scrapped by the review gate; the branch is deleted. This pull request keeps the diff and every review."
-expect_log "gh api -X DELETE repos/o/r/git/refs/heads/factory/issue-7"
-expect_log "gh issue edit 7 --repo o/r --add-label needs-human"
+expect_log "$(comment_call 12 "Scrapped by the review gate; the branch is deleted. This pull request keeps the diff and every review.")"
+expect_log "curl PATCH /repos/o/r/pulls/12 {\"state\":\"closed\"}"
+expect_log "curl DELETE /repos/o/r/branches/factory/issue-7"
+expect_log "$(labels_on 7 needs-human)"
 end
 
 begin "run_gate_ci_red"
@@ -666,7 +715,7 @@ STUB_PR_JSON=$(pr_json 7 factory review-round-2)
 STUB_ISSUE_JSON=$(issue_json)
 run_gate failure "$CASE_DIR/absent.json"
 expect_status 0
-expect_log "gh pr comment 12 --repo o/r --body Round 2 · CI red → fix"
+expect_log "$(comment_call 12 "Round 2 · CI red → fix")"
 end
 
 begin "run_gate_unreadable_twice"
@@ -675,8 +724,8 @@ STUB_PR_JSON=$(pr_json 7 factory review-round-1)
 STUB_ISSUE_JSON=$(issue_json)
 run_gate success "$(findings 'looks fine')" 2
 expect_status 0
-expect_log "gh pr edit 12 --repo o/r --add-label needs-human"
-expect_log "gh issue edit 7 --repo o/r --add-label needs-human"
+expect_log "$(labels_on 12 needs-human)"
+expect_log "$(labels_on 7 needs-human)"
 end
 
 begin "run_gate_broken_state_no_round"
@@ -684,9 +733,9 @@ export STUB_PR_JSON
 STUB_PR_JSON=$(pr_json 7 factory)
 run_gate success "$(findings '[]')"
 expect_status 1
-expect_log "gh pr comment 12 --repo o/r --body Factory state is broken (no-round-label) → needs human"
-expect_log "gh pr edit 12 --repo o/r --add-label needs-human"
-expect_no_log "gh issue"
+expect_log "$(comment_call 12 "Factory state is broken (no-round-label) → needs human")"
+expect_log "$(labels_on 12 needs-human)"
+expect_no_log "/issues/7"
 end
 
 begin "run_gate_broken_state_two_attempts"
@@ -695,21 +744,22 @@ STUB_PR_JSON=$(pr_json 7 factory review-round-2)
 STUB_ISSUE_JSON=$(issue_json attempt-1 attempt-2)
 run_gate success "$(findings '[]')"
 expect_status 1
-expect_log "gh pr comment 12 --repo o/r --body Factory state is broken (many-attempt-labels) → needs human"
-expect_log "gh issue edit 7 --repo o/r --add-label needs-human"
-expect_no_log "review-passed"
+expect_log "$(comment_call 12 "Factory state is broken (many-attempt-labels) → needs human")"
+expect_log "$(labels_on 7 needs-human)"
+expect_no_log "[$(label_id review-passed)]"
 end
 
 begin "run_gate_not_the_app"
-export STUB_PR_JSON STUB_COMMIT_LINE="ownerone false"
+export STUB_PR_JSON
+STUB_PR_COMMITS=$(commits "$HEAD_SHA" ownerone@example.com)
 STUB_PR_JSON=$(pr_json 7 factory review-round-2)
 run_gate success "$(findings '[{"severity":"major"}]')" 2
 expect_status 0
 expect_output "Nothing to do: not-the-app"
 expect_output "decision=NONE"
-expect_no_log "gh pr comment"
-expect_no_log "gh pr edit"
-expect_no_log "gh issue"
+expect_no_log "POST /repos/o/r/issues/12/comments"
+expect_no_log "/issues/12/labels"
+expect_no_log "/issues/7"
 end
 
 begin "run_gate_review_failed"
@@ -718,26 +768,37 @@ STUB_PR_JSON=$(pr_json 7 factory review-round-1)
 STUB_ISSUE_JSON=$(issue_json)
 run "$RUN_GATE" --repo o/r --pr 12 --head "$HEAD_SHA" --ci success --review failed
 expect_status 0
-expect_log "gh pr comment 12 --repo o/r --body Round 1 · CI green · review failed → needs human"
-expect_log "gh pr edit 12 --repo o/r --add-label needs-human"
+expect_log "$(comment_call 12 "Round 1 · CI green · review failed → needs human")"
+expect_log "$(labels_on 12 needs-human)"
 end
 
 begin "run_gate_gh_down"
-export STUB_GH_FAIL_ON="pr view"
+export STUB_API_FAIL_ON="GET /repos/o/r/pulls/12"
 run_gate success "$(findings '[]')"
 expect_status 1
-expect_no_log "gh pr comment"
+expect_no_log "POST /repos/o/r/issues/12/comments"
 end
 
 begin "labels_all_created"
 run "$FACTORY/labels.sh" --repo o/r
 expect_status 0
 for label in approved factory building review-round-1 review-round-2 review-round-3 needs-fix review-passed attempt-1 attempt-2 needs-analysis needs-human needs-info queued spec-ready; do
-  if ! grep -qE "^gh label create $label --repo o/r --force --color [0-9a-f]{6} --description .+" "$STUB_LOG"; then
-    fail "label $label not created"
+  if ! grep -qE "^curl PATCH /repos/o/r/labels/$(label_id "$label") \\{\"name\":\"$label\",\"color\":\"#[0-9a-f]{6}\",\"description\":\".+\"\\}$" "$STUB_LOG"; then
+    fail "label $label not updated"
   fi
 done
-if [ "$(wc -l < "$STUB_LOG")" -ne 15 ]; then fail "expected 15 gh calls"; fi
+if [ "$(grep -c '^curl GET /repos/o/r/labels?limit=50&page=1$' "$STUB_LOG")" -ne 15 ]; then fail "expected 15 label lookups"; fi
+if [ "$(wc -l < "$STUB_LOG")" -ne 30 ]; then fail "expected 30 calls"; fi
+end
+
+begin "labels_missing_created"
+mkdir -p "$CASE_DIR/api"
+export STUB_API_DIR="$CASE_DIR/api"
+echo '[]' > "$CASE_DIR/api/GET__repos_o_r_labels_limit_50_page_1"
+run "$FACTORY/labels.sh" --repo o/r
+expect_status 0
+expect_log 'curl POST /repos/o/r/labels {"name":"approved","color":"#0e8a16","description":"Spec approved by the owner: the implementation agent builds it"}'
+expect_no_log "PATCH"
 end
 
 begin "labels_missing_repo"

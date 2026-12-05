@@ -79,7 +79,11 @@ esac
 [ -z "$seconds" ] || [[ $seconds =~ $count ]] || usage
 [ -z "$denials" ] || [[ $denials =~ $count ]] || usage
 [ -z "$cost" ] || [[ $cost =~ ^[0-9]{1,6}(\.[0-9]{1,4})?$ ]] || usage
-[ -z "$shots" ] || [[ $shots =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/runs/[0-9]{1,20}/artifacts/[0-9]{1,20}$ ]] || usage
+if [ -n "$shots" ]; then
+  server=${GITHUB_SERVER_URL:-}
+  runs="${server%/}/$repo/actions/runs/"
+  [[ $runs == https://* ]] && [[ $shots == "$runs"* ]] && [[ ${shots#"$runs"} =~ ^[0-9]{1,20}/artifacts/[A-Za-z0-9._-]{1,100}$ ]] || usage
+fi
 seen=""
 if [ -n "$shots" ]; then
   seen=" [Screenshots of the agent's browser check]($shots) (kept 7 days)."

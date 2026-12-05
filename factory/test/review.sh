@@ -20,8 +20,9 @@ begin() {
   CASE_DIR="$WORK/$RANDOM$RANDOM"
   mkdir -p "$CASE_DIR/out" "$CASE_DIR/code" "$CASE_DIR/work/inputs" "$CASE_DIR/result"
   : > "$CASE_DIR/stub.log"
-  unset STUB_PR_JSON STUB_ISSUE_JSON STUB_GH_FAIL_ON STUB_PR_DIFF STUB_PR_FILES STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR FACTORY_AUTHORS REVIEW_MAX_DIFF_BYTES GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN SOME_OTHER_SECRET
+  unset STUB_PR_JSON STUB_ISSUE_JSON STUB_API_FAIL_ON STUB_API_DIR STUB_PR_DIFF STUB_PR_FILES STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR FACTORY_AUTHORS REVIEW_MAX_DIFF_BYTES GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN SOME_OTHER_SECRET
   export STUB_LOG="$CASE_DIR/stub.log" STUB_CLAUDE_COUNT="$CASE_DIR/claude-count"
+  export GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
   export REVIEW_KEEP_ENV="STUB_LOG STUB_CLAUDE_COUNT STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR"
 }
 
@@ -81,18 +82,24 @@ end() {
 pr_json() {
   local state=${1:-OPEN} cross=${2:-false} author=${3:-owner} body=${4:-Closes #7} label=${5:-enhancement}
   jq -cn --arg state "$state" --argjson cross "$cross" --arg author "$author" --arg body "$body" --arg label "$label" \
-    '{number: 12, state: $state, isCrossRepository: $cross, author: {login: $author}, headRefOid: "0123456789abcdef0123456789abcdef01234567", title: "Add steps goal", body: $body, labels: [{name: $label}]}'
+    '{number: 12, state: (if $state == "OPEN" then "open" else "closed" end), merged: ($state == "MERGED"), user: {login: $author},
+      head: {sha: "0123456789abcdef0123456789abcdef01234567", ref: "feature", repo: {full_name: (if $cross then "fork/app" else "owner/app" end)}},
+      base: {ref: "main", repo: {full_name: "owner/app"}}, title: "Add steps goal", body: $body, labels: [{name: $label}]}'
+}
+
+changed() {
+  jq -Rnc '[inputs | split("\t") | {filename: .[0]} + (if (.[1] // "") != "" then {previous_filename: .[1]} else {} end)]' > "$CASE_DIR/files"
 }
 
 issue_json() {
   local author=${1:-owner}
-  jq -cn --arg author "$author" '{number: 7, title: "Steps goal", body: "The user sets a daily goal.", author: {login: $author}}'
+  jq -cn --arg author "$author" '{number: 7, state: "open", title: "Steps goal", body: "The user sets a daily goal.", user: {login: $author}}'
 }
 
 pull_request() {
   STUB_PR_JSON=$(pr_json "$@")
   STUB_ISSUE_JSON=$(issue_json)
-  printf 'src/main/java/A.java\t\nfrontend/src/B.tsx\t\n' > "$CASE_DIR/files"
+  printf 'src/main/java/A.java\t\nfrontend/src/B.tsx\t\n' | changed
   printf 'diff --git a/src/main/java/A.java b/src/main/java/A.java\n+class A {}\n' > "$CASE_DIR/diff"
   export STUB_PR_JSON STUB_ISSUE_JSON STUB_PR_FILES="$CASE_DIR/files" STUB_PR_DIFF="$CASE_DIR/diff"
 }
@@ -128,8 +135,8 @@ pull_request OPEN true
 collect
 expect_output "review=no"
 expect_output "reason=fork"
-expect_no_log "gh pr diff"
-expect_no_log "gh api"
+expect_no_log ".diff"
+expect_no_log "/files"
 end
 
 begin "a pull request opened by someone else is not reviewed"
@@ -137,7 +144,7 @@ pull_request OPEN false stranger
 collect
 expect_output "review=no"
 expect_output "reason=not-owner"
-expect_no_log "gh pr diff"
+expect_no_log ".diff"
 end
 
 begin "a login listed in FACTORY_AUTHORS is reviewed too"
@@ -149,23 +156,23 @@ end
 
 begin "a pull request that changes only documentation is not reviewed"
 pull_request
-printf 'docs/ARCHITECTURE.md\t\ndocs/superpowers/plans/x.md\t\n.claude/NOTES.md\t\n.claude/DECISIONS.md\t\nREADME.md\t\nfrontend/README.md\t\n' > "$CASE_DIR/files"
+printf 'docs/ARCHITECTURE.md\t\ndocs/superpowers/plans/x.md\t\n.claude/NOTES.md\t\n.claude/DECISIONS.md\t\nREADME.md\t\nfrontend/README.md\t\n' | changed
 collect
 expect_output "review=no"
 expect_output "reason=docs-only"
-expect_no_log "gh pr diff"
+expect_no_log ".diff"
 end
 
 begin "a factory pull request that changes only documentation is still reviewed"
 pull_request OPEN false owner "Closes #7" factory
-printf 'docs/ARCHITECTURE.md\t\n' > "$CASE_DIR/files"
+printf 'docs/ARCHITECTURE.md\t\n' | changed
 collect
 expect_output "review=yes"
 end
 
 begin "documentation next to code is reviewed"
 pull_request
-printf 'docs/ARCHITECTURE.md\t\ninfra/deploy.sh\t\n' > "$CASE_DIR/files"
+printf 'docs/ARCHITECTURE.md\t\ninfra/deploy.sh\t\n' | changed
 collect
 expect_output "review=yes"
 end
@@ -174,7 +181,7 @@ for PATH_IN_PR in 'CLAUDE.md' 'factory/review/prompt.md' 'factory/review/rubric.
   'docs/run.sh' '.github/workflows/notes.md' 'docs/../infra/deploy.sh' 'src/main/resources/notes.md' '.claude/CLAUDE.md'; do
   begin "not documentation: $PATH_IN_PR"
   pull_request
-  printf '%s\t\n' "$PATH_IN_PR" > "$CASE_DIR/files"
+  printf '%s\t\n' "$PATH_IN_PR" | changed
   collect
   expect_output "review=yes"
   end
@@ -182,14 +189,14 @@ done
 
 begin "a file moved into docs is judged by where it came from too"
 pull_request
-printf 'docs/V7__weights.md\tsrc/main/resources/db/changelog/V7__weights.xml\n' > "$CASE_DIR/files"
+printf 'docs/V7__weights.md\tsrc/main/resources/db/changelog/V7__weights.xml\n' | changed
 collect
 expect_output "review=yes"
 end
 
 begin "the list of changed files not arriving is a review that did not run"
 pull_request
-export STUB_GH_FAIL_ON="api"
+export STUB_API_FAIL_ON="GET /repos/owner/app/pulls/12/files*"
 collect
 expect_status 0
 expect_output "review=no"
@@ -199,7 +206,7 @@ end
 
 begin "the diff not arriving is a review that did not run"
 pull_request
-export STUB_GH_FAIL_ON="pr diff"
+export STUB_API_FAIL_ON="GET /repos/owner/app/pulls/12.diff"
 collect
 expect_status 0
 expect_output "review=no"
@@ -219,7 +226,7 @@ pull_request OPEN false owner "Small fix, no issue."
 collect
 expect_output "review=yes"
 expect_output "issue=none"
-expect_no_log "gh issue view"
+expect_no_log "/issues/"
 if ! grep -q 'names no issue' "$CASE_DIR/out/spec.md"; then fail "spec.md does not say that no issue is named"; fi
 end
 
@@ -252,7 +259,7 @@ done
 
 begin "an issue that cannot be read is no spec, not a failed review"
 pull_request
-export STUB_GH_FAIL_ON="issue view"
+export STUB_API_FAIL_ON="GET /repos/owner/app/issues/7"
 collect
 expect_status 0
 expect_output "review=yes"
@@ -272,9 +279,9 @@ collect
 expect_output "review=yes"
 end
 
-begin "GitHub not answering is an error, not a decision"
+begin "the forge not answering is an error, not a decision"
 pull_request
-export STUB_GH_FAIL_ON="pr view"
+export STUB_API_FAIL_ON="GET /repos/owner/app/pulls/12"
 collect
 expect_status 1
 expect_not_in_output "review="
@@ -414,10 +421,10 @@ end
 
 begin "the reviewer's environment holds the Claude token and nothing else secret"
 STUB_CLAUDE_OUTPUTS="$(result "$GOOD")"
-export STUB_CLAUDE_OUTPUTS GH_TOKEN=ghs_secret GITHUB_TOKEN=ghs_secret CLAUDE_CODE_OAUTH_TOKEN=claude-secret SOME_OTHER_SECRET=other
+export STUB_CLAUDE_OUTPUTS GH_TOKEN=ghs_secret GITHUB_TOKEN=ghs_secret FACTORY_TOKEN=ghs_secret CLAUDE_CODE_OAUTH_TOKEN=claude-secret SOME_OTHER_SECRET=other
 review
 ENVIRONMENT=$(sed -n 's/^claude-env: //p' "$STUB_LOG" | head -n 1)
-for name in GH_TOKEN GITHUB_TOKEN SOME_OTHER_SECRET; do
+for name in GH_TOKEN GITHUB_TOKEN FACTORY_TOKEN SOME_OTHER_SECRET; do
   case " $ENVIRONMENT " in *" $name "*) fail "$name reached the reviewer" ;; esac
 done
 case " $ENVIRONMENT " in *" CLAUDE_CODE_OAUTH_TOKEN "*) ;; *) fail "the Claude token did not reach the reviewer" ;; esac

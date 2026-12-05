@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+method=GET
+url=""
+data=0
+previous=""
+for argument in "$@"; do
+  case $previous in
+    -X) method=$argument ;;
+    --data-binary) [ "$argument" = @- ] && data=1 ;;
+  esac
+  case $argument in
+    http://* | https://* | file://*) url=$argument ;;
+  esac
+  previous=$argument
+done
+path=/${url#*/api/v1/}
+body=""
+if [ "$data" -eq 1 ]; then
+  body=$(cat)
+fi
+call="$method $path"
+if [ -n "$body" ]; then
+  echo "curl $call $body" >> "$STUB_LOG"
+else
+  echo "curl $call" >> "$STUB_LOG"
+fi
+
+if [ -n "${STUB_API_FAIL_ON:-}" ]; then
+  # shellcheck disable=SC2053
+  if [[ $call == $STUB_API_FAIL_ON ]]; then
+    echo "curl: (22) The requested URL returned error: 500" >&2
+    exit 22
+  fi
+fi
+
+if [ -n "${STUB_API_DIR:-}" ]; then
+  exact="$STUB_API_DIR/$(printf '%s' "$call" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+  if [ -e "$exact.1" ]; then
+    n=$(cat "$exact.n" 2>/dev/null || echo 0)
+    if [ -e "$exact.$((n + 1))" ]; then n=$((n + 1)); fi
+    echo "$n" > "$exact.n"
+    exact="$exact.$n"
+  fi
+  if [ -e "$exact" ]; then
+    cat "$exact"
+    if [ -f "$exact.exit" ]; then exit "$(cat "$exact.exit")"; fi
+    exit 0
+  fi
+fi
+
+first_page() {
+  case $path in
+    *page=1 | *page=1\&*) printf '%s\n' "$1" ;;
+    *) echo '[]' ;;
+  esac
+}
+
+case "$call" in
+  "GET /repos/"*/labels\?*)
+    first_page "$(jq -Rnc '[inputs | select(. != "")] | to_entries | map({id: (.key + 1), name: .value})' < "$(dirname "$0")/../labels.txt")"
+    ;;
+  "GET /repos/"*/issues/[0-9]*/comments\?*) first_page "${STUB_COMMENTS_JSON:-[]}" ;;
+  "GET /repos/"*/pulls/[0-9]*/commits\?*) first_page "${STUB_PR_COMMITS:-[]}" ;;
+  "GET /repos/"*/pulls/[0-9]*/files\?*) files=$(cat "${STUB_PR_FILES:-/dev/null}"); first_page "${files:-[]}" ;;
+  "GET /repos/"*/pulls/[0-9]*.diff) cat "${STUB_PR_DIFF:-/dev/null}" ;;
+  "GET "*page=*) first_page '[]' ;;
+  "GET /repos/"*/issues/[0-9]*) [[ $path =~ /issues/[0-9]+$ ]] && printf '%s\n' "${STUB_ISSUE_JSON:-}" ;;
+  "GET /repos/"*/pulls/[0-9]*) [[ $path =~ /pulls/[0-9]+$ ]] && printf '%s\n' "${STUB_PR_JSON:-}" ;;
+esac
+exit 0

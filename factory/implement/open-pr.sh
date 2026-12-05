@@ -5,22 +5,25 @@ set -euo pipefail
 . "$(dirname "$0")/../forge.sh"
 
 usage() {
-  echo "usage: open-pr.sh --repo OWNER/NAME --issue N --title-file FILE" >&2
+  echo "usage: open-pr.sh --repo OWNER/NAME --issue N --title-file FILE --code DIR" >&2
+  echo "       --code: a checkout of main's newest commit; the first, empty commit is made there and pushed" >&2
   exit 2
 }
 
 repo=""
 issue=""
 title_file=""
+code=""
 while [ $# -gt 0 ]; do
   case $1 in
     --repo) repo=${2:-}; shift 2 ;;
     --issue) issue=${2:-}; shift 2 ;;
     --title-file) title_file=${2:-}; shift 2 ;;
+    --code) code=${2:-}; shift 2 ;;
     *) usage ;;
   esac
 done
-[[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] && [[ $issue =~ ^[1-9][0-9]{0,6}$ ]] && [ -f "$title_file" ] || usage
+[[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] && [[ $issue =~ ^[1-9][0-9]{0,6}$ ]] && [ -f "$title_file" ] && [ -d "$code" ] || usage
 
 branch="factory/issue-$issue"
 commit_id='^[0-9a-f]{40}$'
@@ -30,20 +33,23 @@ stop() {
   exit 1
 }
 
-main=$(forge_branch_get "$repo" main | jq -r '.object.sha // ""')
+server=${GITHUB_SERVER_URL:-}
+[ -n "$server" ] || stop "GITHUB_SERVER_URL is not set"
+
+main=$(forge_branch_get "$repo" main .object.sha)
 [[ $main =~ $commit_id ]] || stop "Could not read main's commit"
+[ "$(git -C "$code" rev-parse HEAD 2> /dev/null)" = "$main" ] || stop "The checkout is not main's newest commit"
 
 if forge_branch_get "$repo" "$branch" > /dev/null 2>&1; then
   forge_branch_delete "$repo" "$branch" > /dev/null
 fi
 
-tree=$(forge_git_commit_get "$repo" "$main" | jq -r '.tree.sha // ""')
-[[ $tree =~ $commit_id ]] || stop "Could not read main's tree"
-
-commit=$(forge_git_commit_create "$repo" "factory: start of issue $issue" "$tree" "$main" | jq -r '.sha // ""')
-[[ $commit =~ $commit_id ]] || stop "Could not make the first commit"
-
-forge_branch_create "$repo" "$branch" "$commit" > /dev/null
+GIT_AUTHOR_NAME=$(forge_bot_name) GIT_AUTHOR_EMAIL=$(forge_bot_email) \
+  GIT_COMMITTER_NAME=$(forge_bot_name) GIT_COMMITTER_EMAIL=$(forge_bot_email) \
+  git -C "$code" -c commit.gpgsign=false commit --allow-empty --no-verify -q -m "factory: start of issue $issue" \
+  || stop "Could not make the first commit"
+git -C "$code" -c http.extraHeader="Authorization: token ${FACTORY_TOKEN:-}" push -q "${server%/}/$repo.git" "HEAD:refs/heads/$branch" \
+  || stop "Could not push the branch"
 
 remove_branch() {
   forge_branch_delete "$repo" "$branch" > /dev/null 2>&1 || true
