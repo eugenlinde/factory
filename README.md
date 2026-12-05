@@ -1,18 +1,18 @@
 # factory
 
-A small AI software factory that runs inside GitHub Actions. You open an
+A small AI software factory that runs inside Forgejo Actions. You open an
 issue; agents write a spec, wait for your approval, build the change as a
 pull request, review it, fix what CI or the review found, and hand it back
 to you. You decide what gets built and what gets merged. Nothing is merged
 by the factory.
 
-It is a set of Bash scripts, prompts and reusable workflows. A project
-adopts it by adding six short workflow files and a `.factory/` folder, and
-receives improvements by bumping one version tag.
+It is a set of Bash scripts, prompts and Forgejo workflow templates. A
+project adopts it by copying five workflow files and a `.factory/` folder,
+and receives improvements by bumping one version tag in those files.
 
-It was built for one developer's hobby projects and runs on a Claude Code
-subscription. It is shared as it is: read it before you trust it with your
-repository.
+It was built for one developer's hobby projects on a self-hosted Forgejo
+and runs on a Claude Code subscription. It is shared as it is: read it
+before you trust it with your repository.
 
 ## What happens, step by step
 
@@ -21,67 +21,70 @@ repository.
 | 1 | You | Open an issue: a few lines of what you want. |
 | 2 | Spec agent | Reads the issue and the code. Asks you questions, or writes a spec into the issue with what it assumed, how risky it is and which tests prove it. Label `spec-ready` or `needs-info`. |
 | 3 | You | Read the spec. Comment to change it, or add the label `approved`. |
-| 4 | Implementation agent | Opens a pull request, writes the change and its tests, runs the project's own checks, commits. At most two factory pull requests are open at once; the rest wait as `queued`. |
+| 4 | Implementation agent | Opens a pull request, writes the change and its tests, runs the project's own checks. A separate trusted job checks its work and commits it. At most two factory pull requests are open at once; the rest wait as `queued`. |
 | 5 | Your CI | Runs as on any pull request. |
-| 6 | Review agent | Reviews the diff against a fixed rubric and posts the findings. Report only. |
+| 6 | Review agent | Waits for CI, reviews the diff against a fixed rubric and posts the findings. Report only. |
 | 7 | Gate (a script, not an agent) | Decides: passed, fix (up to two fix rounds), or `needs-human`. |
-| 8 | Fix agent | Repairs the pull request from the red CI log or the review findings. Back to step 5. |
+| 8 | Fix agent | Repairs the pull request from the red CI job or the review findings. Back to step 5. |
 | 9 | You | Try the change, merge or close. |
 
 Around it: a queue that starts the next approved issue when a slot frees
-up and rebuilds a factory pull request that conflicts with `main`; and a weekly
-table of numbers (pull requests merged, factory share, time to merge, fix
-rounds, estimated cost).
+up and rebuilds a factory pull request that conflicts with `main`; and a
+weekly table of numbers (pull requests merged, factory share, time to
+merge, fix rounds, estimated cost).
 
 ## Safety rules, in code
 
-- **Only trusted authors start an agent.** `factory/trust.sh` lets the spec
-  and implementation agents run only when the issue's or comment's author
-  is `OWNER` or `COLLABORATOR` of the repository (a manual start needs
-  write access anyway). On top of that, the scripts accept only the
-  repository owner's issues, comments and `approved` label. Issue text is
-  untrusted input to a model; this rule decides who may supply it.
+- **Only the owner starts an agent.** The spec and build workflows start
+  only on the repository owner's issues, comments and `approved` label (a
+  manual start needs write access anyway), and the scripts check it again.
+  Issue text is untrusted input to a model; this rule decides who may
+  supply it. Comments and labels the factory's bot makes start workflows
+  on Forgejo too, which is why every trigger names who may send it.
 - **Reviews run only on pull requests from the repository itself**, never
-  from forks, and only for the owner or the logins listed in the variable
-  `FACTORY_AUTHORS` (for example the factory's own bot).
+  from forks, and only for the owner's or the bot's (`factory`) pull
+  requests.
+- **No job holds both tokens.** The jobs that run the `claude` CLI get the
+  Claude token and nothing else: no `FACTORY_TOKEN`, and the code is
+  fetched with the job's own short-lived token. Everything that writes to
+  the forge runs in other jobs, which hold `FACTORY_TOKEN` and run only the
+  factory's scripts and `git`. Files pass between them as artifacts.
 - **Agents write only where the project allows.** The implementation and
   fix agents may edit files only under `writable_paths` and run only
-  `factory-check <name>` for the checks of the declared packs and of the
-  project's `check.sh --list`. After the run a script
-  reads back what landed on the branch and stops with `needs-human` if any
-  file is outside those places, or if the token's value appears in the diff.
+  `factory-check <name>` for the checks of the project's packs and of its
+  `check.sh --list`. They do not commit. Their work leaves the agent's job
+  as a diff; a trusted job applies it to a fresh checkout and refuses it
+  if a path is outside `writable_paths` or under `.forgejo/`, `.github/`,
+  `.factory/` or the instruction files, if it holds a symbolic link, a
+  mode change, a deleted or moved file from outside, or a binary file over
+  1 MB, or if the Claude token's value is in it. Only then does it commit
+  as `factory <factory@forgejo.invalid>` and push.
 - **Agent output is data.** Specs and reviews come back as JSON checked
-  against a schema; nothing an agent writes is executed.
+  against a schema; nothing an agent writes is executed by the factory.
 - **The scripts that decide what runs come from trusted code only**: the
-  core at the pinned tag, the project's `.factory/` from `main`. Never from
-  the pull request. This includes stack packs: a pack's `check.sh`,
-  `before.sh` and prompt add-ons come from the core tag, or from the
-  project's `.factory/stacks/` on `main`, never from the branch the agent
-  is changing. The code those scripts run is the agent's branch, as in
-  normal CI: `go test` and the project's npm or yarn scripts execute it,
-  on a runner where the code has sudo. "Where the agent cannot write"
-  means the agent's edit tools, not the code it writes.
-- **The agent job caches nothing.** The setup actions for Go, Node and
-  Python run with caching switched off. A cache written by one run is read
-  by the next; a poisoned cache would put someone else's files into a job
-  that holds the token. Slower, but nothing carries over between runs.
-- **The reusable CI workflows are ordinary CI.** `stack-go.yml` and
-  `stack-node-web.yml` check out the caller's pull request and run its
-  code, like any CI, with read-only permissions and no secrets. The pack's
-  own scripts still come from the core tag, unless the project overrides
-  them. The agent job also runs the branch's code through the checks, but
-  there the token is present and the project's overrides come from
-  `main`.
+  core at the pinned tag, the project's `.factory/` from `main`, and the
+  workflows from `main` (`pull_request_target`). Never from the pull
+  request. This includes stack packs: a pack's `check.sh`, `before.sh`
+  and prompt add-ons come from the core tag, or from the project's
+  `.factory/stacks/` on `main`. The code those scripts run is the agent's
+  branch, as in normal CI. "Where the agent cannot write" means the
+  agent's edit tools, not the code it writes.
 - **No merge, no deploy.** The factory never merges, and has no access to
   your servers.
 
 ## Adopting it in a project
 
-1. Copy `example/.github/workflows/*.yml` and `example/.github/dependabot.yml`
-   into your repository. The caller workflows must keep their names
-   (`implement.yml` is started by the queue by that name). Your CI
-   workflow must be called `CI`.
-2. Copy `example/.factory/` and fill it in:
+1. A runner with the label `agent`, running the job image (Node, jq, git,
+   the `claude` CLI and whatever your checks need; no Docker socket).
+   Every factory job runs there.
+2. A bot user `factory` with write access to the repository, and read
+   access to the factory's core (a mirror of this repository on your
+   Forgejo). Its token is the secret `FACTORY_TOKEN`.
+3. Copy `example/.forgejo/workflows/*.yml` into your repository. Set
+   `CORE_REPO` in each to where the core's mirror lives, and `CORE_REF` to
+   the version. Your own CI workflow must be called `CI`: the review waits
+   for the statuses `CI / <job> (pull_request)`.
+4. Copy `example/.factory/` and fill it in:
    - `config` — one `key=value` per line, two keys, `#` for a comment:
 
      | Key | Meaning |
@@ -93,57 +96,43 @@ rounds, estimated cost).
      config written for an older version fails loudly instead of being
      half read. What used to be configurable is now fixed: two factory
      pull requests open at once, the reviewer's rule book is `CLAUDE.md`,
-     the agent may run every check of its packs plus the project's own,
-     the folders kept after the agent's run are every `test-results/`
-     (Playwright's default), and the agent runs in a prebuilt image, so
-     there are no tool versions to set.
+     each agent's model, the agent may run every check of its packs plus
+     the project's own, and the folders kept after the agent's run are
+     every `test-results/` (Playwright's default).
 
    - `check.sh` — only if you have checks no pack covers. It must be
      executable. `check.sh --list` prints its check names, one per line,
      each made of `a-z`, `0-9` and `-`; `check.sh NAME` runs one. The
      example has none: its checks come from the `node-web` pack, so it has
      no `check.sh`.
-   - `setup.sh` — installs what the checks need on the agent's machine
-     (runs on the branch, from `main`'s copy of the script). Packs do not
-     install libraries; the example's runs `npm ci`.
+   - `setup.sh` — installs what the checks need in the agent's job (runs
+     on the branch, from `main`'s copy of the script). Packs do not install
+     libraries; the example's runs `npm ci`.
    - `stacks/<pack>/` — only to override or extend a pack (see Stack
      packs).
    - `prompts/spec.md`, `implement.md`, `fix.md`, `review.md`, `rubric.md`
      — what is particular to your project (the places, the checks, the
      code rules, what counts as a test). Each is appended to the core
      prompt under "This project".
-3. For each stack you use, add a CI caller (see "The reusable CI
-   workflows" below) so your own CI runs the same checks.
-4. In the repository settings: an environment `factory` with the secret
-   `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`); the variable
-   `FACTORY_ENABLED` set to `true`; optionally `FACTORY_MODEL_SPEC`,
-   `FACTORY_MODEL_IMPLEMENT`, `FACTORY_MODEL_REVIEW` and `FACTORY_AUTHORS`.
-   Under Actions → General, allow GitHub Actions to create pull requests.
-   The callers of `spec`, `implement` and `review` pass the token on with
-   `secrets: CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}`
-   (see `example/.github/workflows/`); without it the agent's job sees no
-   token.
-5. Install the Claude GitHub App on the repository (the agents commit
-   through it, so their commits are signed and start CI).
-6. Create the labels once: `factory/labels.sh --repo OWNER/NAME` from a
-   clone of this repository.
+5. Secrets `FACTORY_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` (from
+   `claude setup-token`), and the variable `FACTORY_ENABLED` set to
+   `true`. Forgejo refuses secret names that start with `FORGEJO_`,
+   `GITHUB_` or `GITEA_`.
+6. Create the labels once: `GITHUB_SERVER_URL=https://your.forge FACTORY_TOKEN=... factory/labels.sh --repo OWNER/NAME`
+   from a clone of this repository.
 
-To stop the factory: set `FACTORY_ENABLED` to anything but `true`.
+The workflows fetch the core at `CORE_REF` in a step (`git clone` with the
+bot's token), so a project always runs one consistent version.
 
-## How a fix flows back
+### The workflows
 
-1. A project finds a problem in the factory itself.
-2. Fix it here, on a branch, with a test, and open a pull request against
-   this repository. CI here runs shellcheck and every test.
-3. After merging, release: `./release.sh v0.2.0` rewrites the version the
-   workflows pin themselves to, commits and tags; then
-   `git push origin main v0.2.0`.
-4. Dependabot in each project opens a pull request that bumps
-   the tag in its caller workflows to the current one. The project's CI and
-   your review decide whether it goes in.
-
-The reusable workflows check out this repository's scripts at the same tag
-they were called with, so a project always runs one consistent version.
+| File | Jobs |
+|---|---|
+| `factory-spec.yml` | `collect` (reads the issue) → `agent` (the spec agent) → `write` (writes the spec or the questions on the issue) |
+| `factory-implement.yml` | `prepare` (checks the issue, opens the pull request) → `agent` (the implementation agent; its work as a diff) → `apply` (checks the diff, commits, pushes, reports) |
+| `factory-review.yml` | `which` (waits for CI, collects the diff) → `review` (the review agent) → `gate` (posts the review, decides) → `fix` and `apply`, as for a build |
+| `factory-queue.yml` | rebuilds conflicting factory pull requests and starts the next queued issue, on a push to `main`, a closed factory pull request, every hour and by hand |
+| `factory-stats.yml` | the weekly numbers |
 
 ## Stack packs
 
@@ -230,48 +219,7 @@ If `before.sh` fails, the check does not run: `factory-check` prints
 `factory: before.sh failed` and the last 30 lines of its output, and
 exits non-zero. This way a missing database is reported as that, not as a
 confusing test failure. In the agent job, like every pack file, it comes from the core tag or
-the project's `main`, never from the pull request. (The reusable CI
-workflows run the caller's checkout, as normal CI does.)
-
-### The reusable CI workflows
-
-Your own CI should run the same checks the agent runs. Each pack that
-needs it ships a reusable workflow. A caller is a few lines:
-
-```yaml
-name: CI
-on:
-  pull_request:
-  push:
-    branches: [main]
-permissions:
-  contents: read
-jobs:
-  backend:
-    uses: eugenlinde/factory/.github/workflows/stack-go.yml@v0.2.0
-    with:
-      directory: backend
-      postgres: true
-  frontend:
-    uses: eugenlinde/factory/.github/workflows/stack-node-web.yml@v0.2.0
-    with:
-      directory: frontend
-```
-
-`stack-go.yml` takes `directory` and `postgres` (starts a Postgres
-service). `stack-node-web.yml` takes `directory` and `node-version`
-(used only when the folder has no `.nvmrc`). Both check out the pull
-request and the core (moved to the runner's temp folder, so the project's
-linters do not scan it), set up the toolchain without caching, and run the
-pack's `check.sh`.
-
-They follow the same override rule as the agent: for `check.sh` (and
-`before.sh` in `stack-go.yml`), the project's
-`.factory/stacks/<pack>/<file>` is used if it exists (switched off if
-empty), else the core's. An empty `check.sh` override fails the job, as it
-does for the agent. `before.sh` runs before the test only when
-`postgres: true`. The override comes from the pull request's checkout, as
-in normal CI. Your CI workflow must keep the name `CI`.
+the project's `main`, never from the pull request.
 
 ### Adding a pack
 
@@ -284,9 +232,7 @@ in normal CI. Your CI workflow must keep the name `CI`.
    fixtures and check the exit status and output.
 4. Add the pack's job to `packs` in `.github/workflows/ci.yml` and its
    `check.sh` to the shellcheck line.
-5. If projects will want it in CI, add `.github/workflows/stack-<name>.yml`
-   modelled on the existing ones.
-6. Release (see "How a fix flows back").
+5. Release with `./release.sh vX.Y.Z`.
 
 ### Upstreaming a project's override
 
@@ -297,8 +243,8 @@ pack itself is wrong:
    `stacks/<pack>/<file>` in a clone of this repository, on a branch.
 2. Add or adjust the pack's test and fixture so the change is covered, and
    open a pull request here.
-3. After merging, release, and bump the tag in the project (Dependabot
-   does it).
+3. After merging, release, and bump `CORE_REF` in the project's
+   `.forgejo/workflows/factory-*.yml`.
 4. Delete the project's override file, so the project uses the pack's
    again. Leaving it in place would keep hiding future pack changes.
 
@@ -331,30 +277,27 @@ What Forgejo does not have, and what the factory does instead:
 | Path | What |
 |---|---|
 | `factory/forge.sh` | the only place that talks to the forge (Forgejo's API) |
-| `factory/config.sh` | reads the project's `.factory/config`, stacks, pack files and prompt add-ons |
+| `factory/config.sh` | reads the project's `.factory/config`, stacks, pack files, prompt add-ons and the fixed settings |
 | `factory/check.sh` | `factory-check`: runs a pack's or the project's check |
-| `stacks/<pack>/` | stack packs (checks, defaults, prompt add-ons, fixtures) |
-| `factory/trust.sh` | who may start an agent |
-| `factory/spec/`, `implement/`, `review/`, `fix/` | one folder per agent: its prompt, its schema, the scripts that prepare its input and check its output |
+| `factory/fetch.sh` | fetches one ref of the repository into a new checkout |
+| `stacks/<pack>/` | stack packs (checks, prompt add-ons, fixtures) |
+| `factory/spec/`, `implement/`, `review/`, `fix/` | one folder per agent: its prompt, its schema, the scripts that prepare its input, run it, and check and land its output |
 | `factory/gate.sh`, `state.sh`, `apply.sh`, `run-gate.sh` | the review gate |
 | `factory/queue/` | the line of approved issues and conflict rebuilds |
 | `factory/stats.sh`, `labels.sh` | numbers, labels |
 | `factory/test/` | tests for every rule, with stubs for `curl` (the forge's API) and `claude` |
-| `.github/workflows/` | reusable workflows (`on: workflow_call`, including `stack-*.yml`) and this repository's own CI |
-| `example/` | what a project adds |
-| `release.sh`, `pins.sh` | tagging a release; checking every workflow pins the same version |
+| `example/` | what a project adds: `.forgejo/workflows/` and `.factory/` |
+| `.github/workflows/ci.yml` | this repository's own CI |
+| `release.sh`, `pins.sh` | tagging a release; checking every template pins the same version |
 
 ## Tests
 
-```bash
+```
 shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* stacks/*/check.sh
-bash factory/test/run.sh && bash factory/test/review.sh && bash factory/test/implement.sh \
-  && bash factory/test/spec.sh && bash factory/test/queue.sh && bash factory/test/config.sh \
-  && bash factory/test/check.sh && bash factory/test/secrets.sh && bash factory/test/forge.sh && bash factory/test/patch.sh
+bash pins.sh
+for suite in run review implement spec queue config check templates forge patch; do bash factory/test/$suite.sh || break; done
 bash factory/test/packs.sh go          # needs Go
 bash factory/test/packs.sh node-web    # needs Node and corepack
 ```
 
-## Licence
-
-MIT, see `LICENSE`.
+`templates.sh` needs `ruby` (to read YAML) and `jq`; `patch.sh` needs `git`.

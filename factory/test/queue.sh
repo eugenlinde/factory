@@ -545,7 +545,7 @@ next() {
 }
 
 start_call() {
-  echo "curl POST /repos/o/r/actions/workflows/implement.yml/dispatches {\"ref\":\"main\",\"inputs\":{\"issue\":\"$1\"}}"
+  echo "curl POST /repos/o/r/actions/workflows/factory-implement.yml/dispatches {\"ref\":\"main\",\"inputs\":{\"issue\":\"$1\"}}"
 }
 
 START_20=$(start_call 20)
@@ -685,8 +685,8 @@ end
 begin "when a build cannot be started the issue goes back in line"
 open_prs
 queued 20:OPEN:approved 22:OPEN:approved
-answers "POST /repos/o/r/actions/workflows/implement.yml/dispatches" "" ""
-echo 22 > "$(key "POST /repos/o/r/actions/workflows/implement.yml/dispatches").1.exit"
+answers "POST /repos/o/r/actions/workflows/factory-implement.yml/dispatches" "" ""
+echo 22 > "$(key "POST /repos/o/r/actions/workflows/factory-implement.yml/dispatches").1.exit"
 next
 expect_status 1
 expect_log "$(labels_on 20 queued)"

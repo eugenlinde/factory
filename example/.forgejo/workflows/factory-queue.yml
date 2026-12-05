@@ -1,55 +1,50 @@
-name: Queue
+name: Factory queue
 
 on:
-  workflow_call:
+  push:
+    branches: [main]
+  pull_request_target:
+    types: [closed]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
 
-permissions: {}
+env:
+  CORE_REPO: eugenlinde/factory
+  CORE_REF: v0.2.1
+  REPO: ${{ github.repository }}
 
 jobs:
   queue:
     if: >-
       ${{
         vars.FACTORY_ENABLED == 'true'
-        && github.ref == 'refs/heads/main'
         && (
           github.event_name != 'pull_request_target'
           || (contains(github.event.pull_request.labels.*.name, 'factory') && github.event.pull_request.merged != true)
         )
       }}
-    runs-on: ubuntu-latest
+    runs-on: agent
     timeout-minutes: 15
-    permissions:
-      contents: write
-      pull-requests: write
-      issues: write
-      actions: write
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+      FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
     steps:
-      - name: The factory's core, at the version the project pinned
-        uses: actions/checkout@v7
-        with:
-          repository: eugenlinde/factory
-          ref: v0.2.1
-          path: core
-          persist-credentials: false
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
 
       - name: The project's settings, from main
-        uses: actions/checkout@v7
-        with:
-          ref: main
-          path: project
-          persist-credentials: false
+        run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
 
       - name: Rebuild factory pull requests in conflict, then start the next in line
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           PUSHED: ${{ github.sha }}
-          FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
         run: |
           . core/factory/forge.sh
           merged=""
-          if [ "$EVENT" = "push" ] && [[ $PUSHED =~ ^[0-9a-f]{40}$ ]]; then
+          if [ "$EVENT" = push ] && [[ $PUSHED =~ ^[0-9a-f]{40}$ ]]; then
             merged=$(forge_commit_prs "$REPO" "$PUSHED" '[.[] | select(.merged_at != null)][0].number // ""' || true)
           fi
           args=()

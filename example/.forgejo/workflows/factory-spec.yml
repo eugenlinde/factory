@@ -1,0 +1,236 @@
+name: Factory spec
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Number of the issue to write a spec for
+        required: true
+        type: string
+
+env:
+  CORE_REPO: eugenlinde/factory
+  CORE_REF: v0.2.1
+  REPO: ${{ github.repository }}
+
+jobs:
+  collect:
+    if: >-
+      ${{
+        vars.FACTORY_ENABLED == 'true'
+        && github.event.sender.login == github.repository_owner
+        && (
+          github.event_name == 'workflow_dispatch'
+          || github.event_name == 'issues'
+          || (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
+        )
+      }}
+    runs-on: agent
+    timeout-minutes: 10
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+      FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+    outputs:
+      number: ${{ steps.which.outputs.number }}
+      act: ${{ steps.collect.outputs.act }}
+      reason: ${{ steps.collect.outputs.reason }}
+      run: ${{ steps.collect.outputs.run }}
+      body: ${{ steps.collect.outputs.body }}
+    steps:
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
+
+      - name: The project's settings, from main
+        run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
+
+      - name: Which issue, and why
+        id: which
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_ISSUE: ${{ inputs.issue }}
+          EVENT_ISSUE: ${{ github.event.issue.number }}
+        run: |
+          case "$EVENT_NAME" in
+            issues) event=opened; number=$EVENT_ISSUE ;;
+            issue_comment) event=comment; number=$EVENT_ISSUE ;;
+            workflow_dispatch) event=dispatch; number=$INPUT_ISSUE ;;
+            *) echo "Unknown event" >&2; exit 1 ;;
+          esac
+          if [[ ! $number =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "Not an issue number" >&2
+            exit 1
+          fi
+          {
+            echo "event=$event"
+            echo "number=$number"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Collect what the spec agent may see
+        id: collect
+        env:
+          EVENT: ${{ steps.which.outputs.event }}
+          NUMBER: ${{ steps.which.outputs.number }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          answer=$(core/factory/spec/collect.sh --repo "$REPO" --issue "$NUMBER" --event "$EVENT" --sender "$SENDER" --out "$GITHUB_WORKSPACE/spec")
+          act=$(printf '%s\n' "$answer" | sed -n 's/^act=//p' | head -n 1)
+          reason=$(printf '%s\n' "$answer" | sed -n 's/^reason=//p' | head -n 1)
+          run=$(printf '%s\n' "$answer" | sed -n 's/^run=//p' | head -n 1)
+          body=$(printf '%s\n' "$answer" | sed -n 's/^body=//p' | head -n 1)
+          case "$act" in yes|stop) ;; *) act=no ;; esac
+          [[ $reason =~ ^[a-z-]{0,40}$ ]] || reason=unknown
+          [[ $run =~ ^[1-9][0-9]?$ ]] || { [ "$act" = no ] || { echo "No run number" >&2; exit 1; }; }
+          [[ $body =~ ^[0-9a-f]{64}$ ]] || { [ "$act" != yes ] || { echo "No fingerprint of the issue's text" >&2; exit 1; }; }
+          echo "act=$act reason=${reason:--} run=${run:--}"
+          {
+            echo "act=$act"
+            echo "reason=$reason"
+            echo "run=$run"
+            echo "body=$body"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$reason" = unreadable ]; then
+            echo "The issue could not be read" >&2
+            exit 1
+          fi
+
+      - name: What the agent's job needs, without any token
+        if: ${{ steps.collect.outputs.act == 'yes' || steps.collect.outputs.act == 'stop' }}
+        run: |
+          mkdir -p hand/core handover
+          cp -R core/factory hand/core/factory
+          if [ -d core/stacks ]; then
+            cp -R core/stacks hand/core/stacks
+          fi
+          cp -R project/.factory hand/project-factory
+          cp -R spec hand/spec
+          tar -czf handover/hand.tgz -C hand .
+
+      - name: Hand it over
+        if: ${{ steps.collect.outputs.act == 'yes' || steps.collect.outputs.act == 'stop' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: spec-hand
+          path: handover
+          retention-days: 1
+
+  agent:
+    needs: collect
+    if: ${{ vars.FACTORY_ENABLED == 'true' && needs.collect.outputs.act == 'yes' }}
+    runs-on: agent
+    timeout-minutes: 25
+    outputs:
+      outcome: ${{ steps.spec.outputs.outcome }}
+      turns: ${{ steps.spec.outputs.turns }}
+      cost: ${{ steps.spec.outputs.cost }}
+      seconds: ${{ steps.spec.outputs.seconds }}
+      denials: ${{ steps.spec.outputs.denials }}
+      detail: ${{ steps.spec.outputs.detail }}
+    steps:
+      - name: The factory's scripts and what the agent may see, from the collect job
+        uses: actions/download-artifact@v3
+        with:
+          name: spec-hand
+          path: handover
+
+      - name: The project's code, from main, to read only
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir hand
+          tar -xzf handover/hand.tgz -C hand
+          hand/core/factory/fetch.sh --dir code --ref main
+
+      - name: Spec
+        id: spec
+        timeout-minutes: 15
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FACTORY_CORE: ${{ github.workspace }}/hand/core
+          FACTORY_CONFIG: ${{ github.workspace }}/hand/project-factory/config
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "No Claude token" >&2
+            echo "outcome=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          model=$(bash -c '. hand/core/factory/config.sh && factory_model spec')
+          answer=$(hand/core/factory/spec/run-spec.sh --work hand/spec/work --out reply --code "$GITHUB_WORKSPACE/code" --model "$model")
+          printf '%s\n' "$answer" | grep -E '^(outcome|turns|cost|seconds|denials|detail)=[A-Za-z0-9._-]*$' | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the reply to the writer
+        if: ${{ !cancelled() && steps.spec.outputs.outcome == 'reply' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: spec-reply
+          path: reply/reply.json
+          retention-days: 1
+
+  write:
+    needs: [collect, agent]
+    if: >-
+      ${{
+        vars.FACTORY_ENABLED == 'true'
+        && !cancelled()
+        && (needs.collect.outputs.act == 'yes' || needs.collect.outputs.act == 'stop')
+      }}
+    runs-on: agent
+    timeout-minutes: 5
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+    steps:
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
+
+      - name: The issue's original text, from the collect job
+        uses: actions/download-artifact@v3
+        with:
+          name: spec-hand
+          path: handover
+
+      - name: The agent's reply
+        if: ${{ needs.agent.outputs.outcome == 'reply' }}
+        uses: actions/download-artifact@v3
+        with:
+          name: spec-reply
+          path: reply
+
+      - name: Write the answer on the issue
+        env:
+          NUMBER: ${{ needs.collect.outputs.number }}
+          ACT: ${{ needs.collect.outputs.act }}
+          REASON: ${{ needs.collect.outputs.reason }}
+          RUN_NUMBER: ${{ needs.collect.outputs.run }}
+          BODY_SHA: ${{ needs.collect.outputs.body }}
+          OUTCOME: ${{ needs.agent.outputs.outcome }}
+          TURNS: ${{ needs.agent.outputs.turns }}
+          COST: ${{ needs.agent.outputs.cost }}
+          SECONDS_USED: ${{ needs.agent.outputs.seconds }}
+          DENIALS: ${{ needs.agent.outputs.denials }}
+          DETAIL: ${{ needs.agent.outputs.detail }}
+        run: |
+          mkdir hand
+          tar -xzf handover/hand.tgz -C hand
+          model=$(bash -c '. core/factory/config.sh && factory_model spec')
+          write=core/factory/spec/write.sh
+          numbers=(--repo "$REPO" --issue "$NUMBER" --run "$RUN_NUMBER" --model "$model" --turns "${TURNS:-0}" --seconds "${SECONDS_USED:-0}" --cost "${COST:-0}" --out written)
+          status=0
+          if [ "$ACT" = stop ]; then
+            case "$REASON" in limit|too-long) ;; *) echo "Unknown stop" >&2; exit 1 ;; esac
+            "$write" "${numbers[@]}" --stop "$REASON" || status=1
+          elif [ "$OUTCOME" = reply ] && [ -s reply/reply.json ]; then
+            "$write" "${numbers[@]}" --reply reply/reply.json --original hand/spec/original.md --body-sha "$BODY_SHA" || status=1
+          elif [ "$OUTCOME" = unreadable ]; then
+            "$write" "${numbers[@]}" --stop unreadable || true
+            status=1
+          else
+            "$write" "${numbers[@]}" --stop failed || true
+            status=1
+          fi
+          echo "spec run ${RUN_NUMBER:--}: ${OUTCOME:-did not run} ${REASON:-} ${DETAIL:-}, ${TURNS:-0} turns, ${SECONDS_USED:-0} s, ${DENIALS:-0} refused"
+          exit "$status"

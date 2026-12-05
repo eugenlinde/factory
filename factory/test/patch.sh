@@ -282,6 +282,138 @@ for ARGS in "--issue 07" "--role boss" "--base main" "--repo owner"; do
   end
 done
 
+echo "land.sh"
+
+LAND=$(dirname "$HERE")/implement/land.sh
+
+land_ready() {
+  mkdir -p "$CASE_DIR/api"
+  : > "$CASE_DIR/stub.log"
+  export STUB_API_DIR="$CASE_DIR/api" STUB_LOG="$CASE_DIR/stub.log" GITHUB_REPOSITORY=owner/repo
+  answer_api "GET /repos/owner/repo/pulls/41" '{"number": 41, "state": "open"}'
+}
+
+answer_api() {
+  printf '%s\n' "$2" > "$STUB_API_DIR/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-200)"
+}
+
+land() {
+  local role=$1 work=$2 agent=${3:-success}
+  OUTPUT=$(cd "$CASE_DIR" && PATH="$HERE/stubs:$PATH" "$LAND" --repo owner/repo --role "$role" --issue 7 --pr 41 --base "$BASE" \
+    --work "$work" --patch "$CASE_DIR/work.patch" --dir "$CASE_DIR/landing" \
+    --agent "$agent" --turns 3 --seconds 40 --cost 0.2 --denials 0 2>&1)
+  STATUS=$?
+}
+
+comment_on() {
+  grep -F "curl POST /repos/owner/repo/issues/$1/comments " "$STUB_LOG" | cut -d' ' -f4- | jq -r '.body' 2> /dev/null
+}
+
+begin "work that passes is pushed, read back and reported finished"
+land_ready
+printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"
+make_patch
+answer_api "GET /repos/owner/repo/compare/main...factory/issue-7" '{"commits": [{"sha": "x"}], "files": [{"filename": "src/A.java"}]}'
+land implement ok
+expect_status 0
+if [ "$(git -C "$CASE_DIR/server/owner/repo.git" log -1 --format=%ae refs/heads/factory/issue-7)" != factory@forgejo.invalid ]; then fail "not pushed"; fi
+case "$(comment_on 7)" in *"#41"*"3 turns"*) ;; *) fail "not reported finished: $(comment_on 7)" ;; esac
+end
+
+begin "refused work is not pushed and the pull request is told why"
+land_ready
+printf 'evil\n' > "$CASE_DIR/agent/infra/deploy.sh"
+make_patch
+land implement ok
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+expect_nothing_pushed
+case "$(comment_on 41)" in *"infra/deploy.sh (outside the writable places)"*) ;; *) fail "the pull request is not told: $(comment_on 41)" ;; esac
+end
+
+begin "the Claude token in the work deletes the branch and tells the issue"
+land_ready
+land implement token
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+if ! grep -qxF "curl DELETE /repos/owner/repo/branches/factory/issue-7" "$STUB_LOG"; then fail "the branch was not deleted"; fi
+case "$(comment_on 7)" in *"token"*) ;; *) fail "the issue is not told" ;; esac
+end
+
+begin "no work from the implementation agent closes the pull request"
+land_ready
+land implement empty failure
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+if ! grep -qF 'curl PATCH /repos/owner/repo/pulls/41 {"state":"closed"}' "$STUB_LOG"; then fail "not closed"; fi
+end
+
+begin "an agent job that left nothing behind counts as no work"
+land_ready
+land implement "" failure
+if ! grep -qF 'curl PATCH /repos/owner/repo/pulls/41 {"state":"closed"}' "$STUB_LOG"; then fail "not closed"; fi
+end
+
+begin "no work from the fix agent stops the loop on both"
+land_ready
+land fix empty
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+case "$(comment_on 41)" in *"committed nothing"*) ;; *) fail "the pull request is not told: $(comment_on 41)" ;; esac
+expect_nothing_pushed
+end
+
+begin "a branch that moved is reported as moved"
+land_ready
+printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"
+make_patch
+printf 'z\n' > "$CASE_DIR/trusted/docs/z.md"
+git -C "$CASE_DIR/trusted" add -A
+git_as -C "$CASE_DIR/trusted" commit -q -m other
+git -C "$CASE_DIR/trusted" push -q "$CASE_DIR/server/owner/repo.git" HEAD:refs/heads/factory/issue-7
+land fix ok
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+case "$(comment_on 41)" in *"Fix agent"*) ;; *) fail "the pull request is not told" ;; esac
+end
+
+for ARGS in "--role boss" "--issue 07" "--pr x" "--base main" "--work maybe" "--turns 1x"; do
+  begin "land refuses: $ARGS"
+  land_ready
+  # shellcheck disable=SC2086
+  OUTPUT=$("$LAND" --repo owner/repo --role fix --issue 7 --pr 41 --base "$BASE" --work ok --patch "$CASE_DIR/work.patch" --dir "$CASE_DIR/landing" \
+    --agent success --turns 3 --seconds 40 --cost 0.2 --denials 0 ${ARGS%% *} "${ARGS#* }" 2>&1)
+  STATUS=$?
+  expect_status 2
+  if [ -s "$STUB_LOG" ]; then fail "the forge was called"; fi
+  end
+done
+
+echo "fetch.sh"
+
+FETCH=$(dirname "$HERE")/fetch.sh
+
+begin "a branch is fetched into a new checkout at its newest commit"
+run env GITHUB_REPOSITORY=owner/repo FETCH_TOKEN=t "$FETCH" --dir "$CASE_DIR/fetched" --ref factory/issue-7
+expect_status 0
+expect_output "sha=$BASE"
+if [ "$(git -C "$CASE_DIR/fetched" rev-parse HEAD)" != "$BASE" ]; then fail "not checked out"; fi
+if [ "$(cat "$CASE_DIR/fetched/src/A.java")" != "class A {}" ]; then fail "no files"; fi
+if git -C "$CASE_DIR/fetched" config --get-regexp 'extraheader' > /dev/null; then fail "the token was kept in the checkout"; fi
+end
+
+begin "a ref that does not exist fails"
+run env GITHUB_REPOSITORY=owner/repo FETCH_TOKEN=t "$FETCH" --dir "$CASE_DIR/fetched" --ref nope
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+end
+
+for REF in "-x" "a b" "../main" ""; do
+  begin "refused ref: '$REF'"
+  run env GITHUB_REPOSITORY=owner/repo FETCH_TOKEN=t "$FETCH" --dir "$CASE_DIR/fetched" --ref "$REF"
+  expect_status 2
+  end
+done
+
+begin "a repository that is not owner/name is refused"
+run env GITHUB_REPOSITORY=owner FETCH_TOKEN=t "$FETCH" --dir "$CASE_DIR/fetched" --ref main
+expect_status 2
+end
+
 echo
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

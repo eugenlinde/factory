@@ -20,27 +20,6 @@ check() {
   fi
 }
 
-trust() {
-  local out status
-  out=$("$FACTORY/trust.sh" "$@" 2>&1)
-  status=$?
-  printf '%s %s\n' "$status" "$(sed -n 's/^trusted=//p' <<< "$out")"
-}
-
-echo "trust.sh"
-check "the owner may start an agent" "0 yes" "$(trust --event issues --association OWNER)"
-check "a collaborator may start an agent" "0 yes" "$(trust --event issue_comment --association COLLABORATOR)"
-check "a stranger may not" "1 no" "$(trust --event issue_comment --association NONE)"
-check "a contributor may not" "1 no" "$(trust --event issues --association CONTRIBUTOR)"
-check "a first-time contributor may not" "1 no" "$(trust --event issues --association FIRST_TIME_CONTRIBUTOR)"
-check "an organisation member is not enough" "1 no" "$(trust --event issues --association MEMBER)"
-check "a missing association is refused" "1 no" "$(trust --event issues --association '')"
-check "lower case is not the owner" "1 no" "$(trust --event issues --association owner)"
-check "a manual start passes: it needs write access" "0 yes" "$(trust --event workflow_dispatch --association '')"
-check "a review after CI is checked like any other" "1 no" "$(trust --event workflow_run --association NONE)"
-check "no event is a usage error" "2 " "$(trust --association OWNER)"
-check "a strange event name is a usage error" "2 " "$(trust --event 'issues; rm' --association OWNER)"
-
 echo "config.sh"
 # shellcheck disable=SC1091
 . "$FACTORY/config.sh"

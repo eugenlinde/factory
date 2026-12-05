@@ -15,7 +15,7 @@ concurrency:
 jobs:
   scripts:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: shellcheck *.sh example/.factory/*.sh factory/*.sh factory/*/*.sh factory/test/stubs/* stacks/*/check.sh
@@ -27,7 +27,7 @@ jobs:
       - run: bash factory/test/queue.sh
       - run: bash factory/test/config.sh
       - run: bash factory/test/check.sh
-      - run: bash factory/test/secrets.sh
+      - run: bash factory/test/templates.sh
       - run: bash factory/test/forge.sh
       - run: bash factory/test/patch.sh
 

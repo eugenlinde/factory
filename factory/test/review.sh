@@ -20,7 +20,7 @@ begin() {
   CASE_DIR="$WORK/$RANDOM$RANDOM"
   mkdir -p "$CASE_DIR/out" "$CASE_DIR/code" "$CASE_DIR/work/inputs" "$CASE_DIR/result"
   : > "$CASE_DIR/stub.log"
-  unset STUB_PR_JSON STUB_ISSUE_JSON STUB_API_FAIL_ON STUB_API_DIR STUB_PR_DIFF STUB_PR_FILES STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR FACTORY_AUTHORS REVIEW_MAX_DIFF_BYTES GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN SOME_OTHER_SECRET
+  unset STUB_PR_JSON STUB_ISSUE_JSON STUB_API_FAIL_ON STUB_API_DIR STUB_PR_DIFF STUB_PR_FILES STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR REVIEW_MAX_DIFF_BYTES GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN SOME_OTHER_SECRET
   export STUB_LOG="$CASE_DIR/stub.log" STUB_CLAUDE_COUNT="$CASE_DIR/claude-count"
   export GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
   export REVIEW_KEEP_ENV="STUB_LOG STUB_CLAUDE_COUNT STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR"
@@ -147,9 +147,8 @@ expect_output "reason=not-owner"
 expect_no_log ".diff"
 end
 
-begin "a login listed in FACTORY_AUTHORS is reviewed too"
-pull_request OPEN false "factory-bot[bot]"
-export FACTORY_AUTHORS="someone,factory-bot[bot]"
+begin "a pull request the factory bot opened is reviewed too"
+pull_request OPEN false factory
 collect
 expect_output "review=yes"
 end
@@ -272,11 +271,11 @@ collect
 expect_output "head=0123456789abcdef0123456789abcdef01234567"
 end
 
-begin "FACTORY_AUTHORS may be written with spaces"
+begin "FACTORY_AUTHORS no longer lets another login in"
 pull_request OPEN false "second"
-export FACTORY_AUTHORS="first, second"
-collect
-expect_output "review=yes"
+FACTORY_AUTHORS="first, second" collect
+expect_output "review=no"
+expect_output "reason=not-owner"
 end
 
 begin "the forge not answering is an error, not a decision"
@@ -285,6 +284,81 @@ export STUB_API_FAIL_ON="GET /repos/owner/app/pulls/12"
 collect
 expect_status 1
 expect_not_in_output "review="
+end
+
+echo "wait-ci.sh"
+
+statuses() {
+  local key="$CASE_DIR/api/GET__repos_owner_app_commits_0123456789abcdef0123456789abcdef01234567_status_limit_50" n=0 list
+  mkdir -p "$CASE_DIR/api"
+  export STUB_API_DIR="$CASE_DIR/api"
+  for list in "$@"; do
+    n=$((n + 1))
+    printf '{"state":"pending","statuses":%s}\n' "$list" > "$key.$n"
+  done
+}
+
+ci_status() {
+  jq -cn --arg context "$1" --arg state "$2" --arg url "${3:-https://forge.test/owner/app/actions/runs/9/jobs/0}" '{context: $context, status: $state, target_url: $url}'
+}
+
+wait_ci() {
+  run env FACTORY_WAIT_SECONDS=0 FACTORY_WAIT_TRIES=4 "$REVIEW/wait-ci.sh" --repo owner/app --head 0123456789abcdef0123456789abcdef01234567
+}
+
+begin "CI that passes is waited for and named green"
+statuses "[$(ci_status "CI / test (pull_request)" pending)]" "[$(ci_status "CI / test (pull_request)" success),$(ci_status "CI / build (pull_request)" success)]"
+wait_ci
+expect_status 0
+expect_output "ci=success"
+end
+
+begin "CI that fails names the failed job and its address"
+statuses "[$(ci_status "CI / build (pull_request)" success),$(ci_status "CI / test (pull_request)" failure https://forge.test/owner/app/actions/runs/9/jobs/1)]"
+wait_ci
+expect_output "ci=failure"
+expect_output "job=test"
+expect_output "url=https://forge.test/owner/app/actions/runs/9/jobs/1"
+end
+
+begin "an error counts as a failure"
+statuses "[$(ci_status "CI / e2e (pull_request)" error)]"
+wait_ci
+expect_output "ci=failure"
+expect_output "job=e2e"
+end
+
+begin "other workflows' statuses are not CI"
+statuses "[$(ci_status "Factory review / which (pull_request_target)" pending),$(ci_status "CI / test (pull_request)" success)]"
+wait_ci
+expect_output "ci=success"
+end
+
+begin "no CI status yet is waited for, and in the end is a timeout"
+statuses "[$(ci_status "Factory review / which (pull_request_target)" pending)]"
+wait_ci
+expect_output "ci=timeout"
+if [ "$(grep -c 'commits/0123456789abcdef0123456789abcdef01234567/status' "$STUB_LOG")" -ne 4 ]; then fail "not asked four times"; fi
+end
+
+begin "CI still running at the end is a timeout"
+statuses "[$(ci_status "CI / test (pull_request)" pending)]"
+wait_ci
+expect_output "ci=timeout"
+end
+
+begin "an odd job name and address are made plain or left out"
+# shellcheck disable=SC2016
+statuses "[$(ci_status 'CI / te$(id)st (pull_request)' failure 'javascript:alert(1)')]"
+wait_ci
+expect_output "ci=failure"
+expect_output "job=teidst"
+expect_output "url="
+end
+
+begin "a malformed commit is refused"
+run "$REVIEW/wait-ci.sh" --repo owner/app --head main
+expect_status 2
 end
 
 echo "check-findings.sh"

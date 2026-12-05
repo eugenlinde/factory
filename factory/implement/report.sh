@@ -136,7 +136,7 @@ case $what in
         text="Waiting: ${#open_prs[@]} factory pull requests are open (${named%, }). Starts by itself when one is merged or closed. Remove \`approved\` to take it out of the line."
         try forge_issue_label "$repo" "$issue" +queued
         ;;
-      failed) text="The issue could not be read from GitHub, or its pull request could not be opened. Nothing was built; the run's log has the reason. $again" ;;
+      failed) text="The issue could not be read from the forge, or its pull request could not be opened. Nothing was built; the run's log has the reason. $again" ;;
       *) usage ;;
     esac
     try on_issue "**$who:** $text"
@@ -181,7 +181,7 @@ case $what in
 
   unchecked)
     [ -n "$pr" ] || usage
-    try on_pr "**$who:** what the agent committed could not be read back from GitHub, so it was not checked against the places the factory may write. It is left as it is for the developer to look at."
+    try on_pr "**$who:** what the agent committed could not be read back from the forge, so it was not checked against the places the factory may write. It is left as it is for the developer to look at."
     try on_issue "**$who:** pull request #$pr could not be checked after the agent's run. It is marked \`needs-human\`; the run's log has the reason."
     try forge_pr_label "$repo" "$pr" +needs-human
     ;;
@@ -193,7 +193,7 @@ case $what in
       failed=1
       gone="**The branch could not be deleted: delete \`$branch\` by hand now.** Pull request #$pr is still open."
     fi
-    try on_issue "**$who:** the change the agent committed contained the text of the Claude token. $gone **Treat the token as public:** GitHub keeps a pull request's commits readable after the branch is gone. Make a new token with \`claude setup-token\`, store it in the \`factory\` environment, and switch \`FACTORY_ENABLED\` off until the cause is known."
+    try on_issue "**$who:** the agent's work contained the text of the Claude token, so none of it was pushed. $gone **Treat the token as exposed:** it was in the agent's workspace and may be in the run's log. Make a new token with \`claude setup-token\`, store it as the secret \`CLAUDE_CODE_OAUTH_TOKEN\`, and switch \`FACTORY_ENABLED\` off until the cause is known."
     ;;
 
   closed)

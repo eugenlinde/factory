@@ -312,6 +312,12 @@ forge_commit_prs() {
   jq -r "$3" <<< "$list"
 }
 
+forge_commit_statuses() {
+  local combined
+  combined=$(_forge_call GET "/repos/$1/commits/$2/status?limit=50") || return
+  jq -c '[.statuses[]? | {context, state: .status, url: .target_url}]' <<< "$combined"
+}
+
 forge_commit_diff() {
   _forge_call GET "/repos/$1/git/commits/$2.diff"
 }

@@ -90,7 +90,7 @@ jq -r --arg writable "$writable" '
     and (. as $path | $writable | split(" ") | map(select(. != "")) | any(. as $prefix | $path | startswith($prefix)))
     and (split("/") | all(. as $part
       | $part != "" and $part != ".."
-      and ((["claude.md", "agents.md", ".claude", ".mcp.json", ".github", ".git"] | index($part | ascii_downcase)) == null)));
+      and ((["claude.md", "agents.md", ".claude", ".mcp.json", ".github", ".git", ".forgejo", ".factory"] | index($part | ascii_downcase)) == null)));
   [.files[] | .filename, (.previous_filename // empty)]
   | map(select(type == "string" and (inside | not)))
   | .[] | gsub("[\\x00-\\x1f]"; " ")

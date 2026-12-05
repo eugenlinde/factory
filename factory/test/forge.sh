@@ -338,6 +338,13 @@ end
 
 echo "actions"
 
+begin "a commit's statuses, as context, state and address"
+answer "GET /repos/o/r/commits/abc/status?limit=50" '{"state":"pending","statuses":[{"context":"CI / test (pull_request)","status":"failure","target_url":"https://forge.test/o/r/actions/runs/3/jobs/1"}]}'
+forge forge_commit_statuses o/r abc
+expect_output '[{"context":"CI / test (pull_request)","state":"failure","url":"https://forge.test/o/r/actions/runs/3/jobs/1"}]'
+end
+
+
 begin "a workflow is started with its ref and one input"
 forge forge_workflow_start o/r implement.yml main issue=7
 expect_status 0

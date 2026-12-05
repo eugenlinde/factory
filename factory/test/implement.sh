@@ -20,7 +20,7 @@ begin() {
   CASE_DIR="$WORK/$RANDOM$RANDOM"
   mkdir -p "$CASE_DIR/out" "$CASE_DIR/api"
   : > "$CASE_DIR/stub.log"
-  unset FACTORY_AUTHORS GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT
+  unset GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT
   export STUB_LOG="$CASE_DIR/stub.log" STUB_API_DIR="$CASE_DIR/api"
   export GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
 }
@@ -286,9 +286,8 @@ expect_output "reason=not-owner-issue"
 if [ -e "$CASE_DIR/out/prompt.md" ]; then fail "a prompt was written"; fi
 end
 
-begin "extra review authors do not make their issues buildable"
-issue OPEN app/github-actions
-export FACTORY_AUTHORS="app/github-actions, stranger"
+begin "an issue the factory bot wrote is not built"
+issue OPEN factory
 check_issue
 expect_output "reason=not-owner-issue"
 end
@@ -753,7 +752,7 @@ end
 for OUTSIDE in ".github/workflows/ci.yml" "infra/deploy.sh" "factory/gate.sh" "CLAUDE.md" ".claude/settings.json" ".claude/NOTES.md" \
   "frontend/package.json" "frontend/package-lock.json" "frontend/vite.config.ts" "gradlew" "gradle/wrapper/gradle-wrapper.properties" \
   "settings.gradle" "docker-compose.yml" "README.md" "src/../infra/deploy.sh" "srcx/A.java" "docs" "src" "frontend/srcs/a.ts" "/src/a" "build.gradle.kts" \
-  "build.gradle" "src/CLAUDE.md" "docs/CLAUDE.md" "docs/sub/claude.md" "src/.claude/skills/x/SKILL.md" "src/main/resources/.mcp.json" "docs/.github/workflows/x.yml" "src/.git/config" "src/AGENTS.md"; do
+  "build.gradle" "src/CLAUDE.md" "docs/CLAUDE.md" "docs/sub/claude.md" "src/.claude/skills/x/SKILL.md" "src/main/resources/.mcp.json" "docs/.github/workflows/x.yml" "src/.git/config" "src/AGENTS.md" ".forgejo/workflows/x.yml" "src/.forgejo/x.yml" "src/.factory/check.sh"; do
   begin "outside the allowed places: $OUTSIDE"
   compare "src/main/java/A.java" "$OUTSIDE"
   check_branch

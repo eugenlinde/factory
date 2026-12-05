@@ -51,7 +51,7 @@ footer() {
 case $mode in
   not-run)
     case $reason in
-      failed) why="the reviewer could not be run, or the pull request could not be read (token, usage limit, time limit or GitHub). The run's log names the reason" ;;
+      failed) why="the reviewer could not be run, or the pull request could not be read (token, usage limit, time limit or the forge). The run's log names the reason" ;;
       too-large) why="the change is too large to review in one go" ;;
       *) usage ;;
     esac

@@ -11,13 +11,10 @@ cd "$(dirname "$0")"
   echo "commit or stash your changes first" >&2
   exit 1
 }
-sed -i.bak -E \
-  -e "s#(eugenlinde/factory/\.github/workflows/[a-z-]+\.yml@)v[0-9]+\.[0-9]+\.[0-9]+#\1$version#" \
-  -e "s#^( +ref: )v[0-9]+\.[0-9]+\.[0-9]+\$#\1$version#" \
-  .github/workflows/*.yml example/.github/workflows/*.yml
-rm -f .github/workflows/*.yml.bak example/.github/workflows/*.yml.bak
+sed -i.bak -E "s#^(  CORE_REF: )v[0-9]+\.[0-9]+\.[0-9]+\$#\1$version#" example/.forgejo/workflows/*.yml
+rm -f example/.forgejo/workflows/*.yml.bak
 bash pins.sh "$version"
-git add .github/workflows example/.github/workflows
+git add example/.forgejo/workflows
 git commit -m "Release $version"
 git tag -a "$version" -m "$version"
 echo "Tagged $version. Publish it: git push origin main $version"

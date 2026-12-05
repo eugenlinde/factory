@@ -54,7 +54,7 @@ for issue in $waiting; do
     status=1
     continue
   fi
-  if forge_workflow_start "$repo" implement.yml main "issue=$issue" > /dev/null; then
+  if forge_workflow_start "$repo" factory-implement.yml main "issue=$issue" > /dev/null; then
     echo "started=$issue"
     free=$((free - 1))
   else

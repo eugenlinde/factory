@@ -27,12 +27,7 @@ max_bytes=${REVIEW_MAX_DIFF_BYTES:-400000}
 mkdir -p "$out"
 
 allowed_author() {
-  local login=$1 extra
-  [ "$login" = "$owner" ] && return 0
-  while IFS= read -r extra; do
-    [ -n "$extra" ] && [ "$login" = "$extra" ] && return 0
-  done <<< "$(printf '%s' "${FACTORY_AUTHORS:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  return 1
+  [ "$1" = "$owner" ] || [ "$1" = "$(forge_bot_name)" ]
 }
 
 documentation() {
@@ -51,10 +46,10 @@ no() {
 }
 
 pull=$(forge_pr_view "$repo" "$pr" number,state,isCrossRepository,author,headRefOid,title,body,labels)
-[ -n "$pull" ] || { echo "GitHub gave no answer for the pull request" >&2; exit 1; }
+[ -n "$pull" ] || { echo "The forge gave no answer for the pull request" >&2; exit 1; }
 
 head=$(jq -r '.headRefOid // ""' <<< "$pull")
-[[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "GitHub gave no commit for the pull request" >&2; exit 1; }
+[[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "The forge gave no commit for the pull request" >&2; exit 1; }
 echo "head=$head"
 
 [ "$(jq -r '.state' <<< "$pull")" = "OPEN" ] || no closed

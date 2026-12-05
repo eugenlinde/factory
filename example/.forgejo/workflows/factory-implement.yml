@@ -1,0 +1,274 @@
+name: Factory implement
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Number of the issue to build
+        required: true
+        type: string
+
+env:
+  CORE_REPO: eugenlinde/factory
+  CORE_REF: v0.2.1
+  REPO: ${{ github.repository }}
+
+jobs:
+  prepare:
+    if: >-
+      ${{
+        vars.FACTORY_ENABLED == 'true'
+        && (
+          github.event_name == 'workflow_dispatch'
+          || (github.event.label.name == 'approved' && github.event.sender.login == github.repository_owner)
+        )
+      }}
+    runs-on: agent
+    timeout-minutes: 10
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+      FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+    outputs:
+      number: ${{ steps.issue.outputs.number }}
+      pr: ${{ steps.open.outputs.pr }}
+      base: ${{ steps.open.outputs.base }}
+    steps:
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
+
+      - name: The project, from main
+        run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
+
+      - name: Which issue, and may it be built
+        id: issue
+        env:
+          EVENT: ${{ github.event_name }}
+          ASKED_FOR: ${{ inputs.issue }}
+          LABELLED: ${{ github.event.issue.number }}
+          LABELLED_BY: ${{ github.event.sender.login }}
+        run: |
+          sender=()
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            number=$ASKED_FOR
+          else
+            number=$LABELLED
+            sender=(--sender "$LABELLED_BY")
+          fi
+          if [[ ! $number =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "Not an issue number" >&2
+            exit 1
+          fi
+          answer=$(core/factory/implement/check-issue.sh --repo "$REPO" --issue "$number" "${sender[@]}" --out "$GITHUB_WORKSPACE/implement")
+          build=$(printf '%s\n' "$answer" | sed -n 's/^build=//p' | head -n 1)
+          reason=$(printf '%s\n' "$answer" | sed -n 's/^reason=//p' | head -n 1)
+          open=$(printf '%s\n' "$answer" | sed -n 's/^pr=//p' | head -n 1)
+          line=$(printf '%s\n' "$answer" | sed -n 's/^open=//p' | head -n 1)
+          case "$reason" in
+            not-owner-label|not-owner-issue|closed|no-label|empty-spec|pr-open|full) ;;
+            *) reason=failed ;;
+          esac
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          if [ "$build" = "yes" ]; then
+            echo "build=yes" >> "$GITHUB_OUTPUT"
+            . core/factory/forge.sh
+            forge_issue_label "$REPO" "$number" -queued > /dev/null 2>&1 || true
+            exit 0
+          fi
+          echo "Not built: $reason"
+          report=core/factory/implement/report.sh
+          if [ "$reason" = "pr-open" ] && [[ $open =~ ^[1-9][0-9]{0,6}$ ]]; then
+            "$report" refuse --repo "$REPO" --issue "$number" --reason pr-open --pr "$open"
+          elif [ "$reason" = "full" ] && [[ $line =~ ^[1-9][0-9]{0,6}( [1-9][0-9]{0,6})*$ ]]; then
+            "$report" refuse --repo "$REPO" --issue "$number" --reason full --open "$line"
+          elif [ "$reason" = "pr-open" ] || [ "$reason" = "full" ]; then
+            "$report" refuse --repo "$REPO" --issue "$number" --reason failed
+          else
+            "$report" refuse --repo "$REPO" --issue "$number" --reason "$reason"
+          fi
+          if [ "$reason" = "failed" ]; then
+            exit 1
+          fi
+
+      - name: Open the pull request, with an empty first commit by the factory
+        id: open
+        if: ${{ steps.issue.outputs.build == 'yes' }}
+        env:
+          NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          if ! answer=$(core/factory/implement/open-pr.sh --repo "$REPO" --issue "$NUMBER" --title-file "$GITHUB_WORKSPACE/implement/title.txt" --code project); then
+            core/factory/implement/report.sh refuse --repo "$REPO" --issue "$NUMBER" --reason failed
+            exit 1
+          fi
+          pr=$(printf '%s\n' "$answer" | sed -n 's/^pr=//p' | head -n 1)
+          if [[ ! $pr =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "No pull request number" >&2
+            exit 1
+          fi
+          {
+            echo "pr=$pr"
+            echo "base=$(git -C project rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: What the agent's job needs, without any token
+        if: ${{ steps.open.outputs.pr != '' }}
+        run: |
+          mkdir -p hand/core
+          cp -R core/factory hand/core/factory
+          if [ -d core/stacks ]; then
+            cp -R core/stacks hand/core/stacks
+          fi
+          cp -R project/.factory hand/project-factory
+          cp implement/prompt.md hand/prompt.md
+          mkdir -p handover
+          tar -czf handover/hand.tgz -C hand .
+
+      - name: Hand it over
+        if: ${{ steps.open.outputs.pr != '' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: implement-hand
+          path: handover
+          retention-days: 1
+
+  agent:
+    needs: prepare
+    if: ${{ vars.FACTORY_ENABLED == 'true' && needs.prepare.outputs.pr != '' }}
+    runs-on: agent
+    timeout-minutes: 40
+    outputs:
+      outcome: ${{ steps.agent.outputs.outcome }}
+      turns: ${{ steps.agent.outputs.turns }}
+      seconds: ${{ steps.agent.outputs.seconds }}
+      cost: ${{ steps.agent.outputs.cost }}
+      denials: ${{ steps.agent.outputs.denials }}
+      tools: ${{ steps.agent.outputs.tools }}
+      work: ${{ steps.patch.outputs.result }}
+    steps:
+      - name: The factory's scripts and the project's settings, from the prepare job
+        uses: actions/download-artifact@v3
+        with:
+          name: implement-hand
+          path: handover
+
+      - name: The branch, for the agent to work in
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.prepare.outputs.number }}
+          BASE: ${{ needs.prepare.outputs.base }}
+        run: |
+          mkdir hand
+          tar -xzf handover/hand.tgz -C hand
+          sha=$(hand/core/factory/fetch.sh --dir code --ref "factory/issue-$NUMBER" | sed -n 's/^sha=//p')
+          if [ "$sha" != "$BASE" ]; then
+            echo "The branch moved before the agent started" >&2
+            exit 1
+          fi
+
+      - name: factory-check, where the agent cannot write
+        run: |
+          mkdir -p hand/bin
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'exec env FACTORY_CORE=%q FACTORY_CONFIG=%q FACTORY_WORKSPACE=%q %q "$@"\n' \
+              "$GITHUB_WORKSPACE/hand/core" "$GITHUB_WORKSPACE/hand/project-factory/config" "$GITHUB_WORKSPACE/code" "$GITHUB_WORKSPACE/hand/core/factory/check.sh"
+          } > hand/bin/factory-check
+          chmod 755 hand/bin/factory-check
+
+      - name: The project's own setup (from main), on this branch
+        continue-on-error: true
+        run: |
+          if [ -x hand/project-factory/setup.sh ]; then
+            (cd code && "$GITHUB_WORKSPACE/hand/project-factory/setup.sh")
+          fi
+
+      - name: The agent
+        id: agent
+        timeout-minutes: 32
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FACTORY_CORE: ${{ github.workspace }}/hand/core
+          FACTORY_CONFIG: ${{ github.workspace }}/hand/project-factory/config
+        run: |
+          PATH="$GITHUB_WORKSPACE/hand/bin:$PATH"
+          answer=$(hand/core/factory/implement/agent.sh --role implement --prompt hand/prompt.md --code code --out run)
+          printf '%s\n' "$answer" | grep -E '^(outcome|turns|seconds|cost|denials|tools)=[A-Za-z0-9_.,]*$' | tee -a "$GITHUB_OUTPUT"
+
+      - name: The agent's work, as a diff against the commit it started from
+        id: patch
+        if: ${{ !cancelled() }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          BASE: ${{ needs.prepare.outputs.base }}
+        run: |
+          mkdir -p work
+          answer=$(hand/core/factory/implement/make-patch.sh --code code --base "$BASE" --out work/work.patch)
+          printf '%s\n' "$answer" | grep -E '^(result|files)=[a-z0-9]*$' | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the work over
+        if: ${{ !cancelled() && steps.patch.outputs.result == 'ok' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: implement-work
+          path: work
+          retention-days: 7
+
+      - name: Screenshots of the agent's browser check, kept with this run for 7 days
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: agent-browser-check
+          path: code/**/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  apply:
+    needs: [prepare, agent]
+    if: ${{ vars.FACTORY_ENABLED == 'true' && always() && needs.prepare.outputs.pr != '' }}
+    runs-on: agent
+    timeout-minutes: 10
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+      FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+      ROLE: implement
+      NUMBER: ${{ needs.prepare.outputs.number }}
+      PR: ${{ needs.prepare.outputs.pr }}
+      BASE: ${{ needs.prepare.outputs.base }}
+      WORK: ${{ needs.agent.outputs.work }}
+      OUTCOME: ${{ needs.agent.outputs.outcome }}
+      TURNS: ${{ needs.agent.outputs.turns }}
+      SECONDS_USED: ${{ needs.agent.outputs.seconds }}
+      COST: ${{ needs.agent.outputs.cost }}
+      DENIALS: ${{ needs.agent.outputs.denials }}
+      TOOLS: ${{ needs.agent.outputs.tools }}
+    steps:
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
+
+      - name: The project's settings, from main
+        run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
+
+      - name: The agent's work
+        if: ${{ needs.agent.outputs.work == 'ok' }}
+        uses: actions/download-artifact@v3
+        with:
+          name: implement-work
+          path: work
+
+      - name: Apply the work where it is allowed, push it, read it back and report
+        run: |
+          agent=failure
+          [ "$OUTCOME" = success ] && agent=success
+          [[ $TURNS =~ ^[0-9]{1,9}$ ]] || TURNS=0
+          [[ $SECONDS_USED =~ ^[0-9]{1,9}$ ]] || SECONDS_USED=0
+          [[ $DENIALS =~ ^[0-9]{1,9}$ ]] || DENIALS=0
+          [[ $COST =~ ^[0-9]{1,6}(\.[0-9]{1,4})?$ ]] || COST=0
+          case "$WORK" in ok|empty|token) ;; *) WORK="" ;; esac
+          echo "role=$ROLE agent=$agent work=${WORK:-none} tools=${TOOLS:-none}"
+          core/factory/implement/land.sh --repo "$REPO" --role "$ROLE" --issue "$NUMBER" --pr "$PR" --base "$BASE" \
+            --work "$WORK" --patch work/work.patch --dir landing \
+            --agent "$agent" --turns "$TURNS" --seconds "$SECONDS_USED" --cost "$COST" --denials "$DENIALS"

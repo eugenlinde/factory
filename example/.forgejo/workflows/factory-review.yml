@@ -1,0 +1,464 @@
+name: Factory review
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the pull request to review
+        required: true
+        type: string
+
+env:
+  CORE_REPO: eugenlinde/factory
+  CORE_REF: v0.2.1
+  REPO: ${{ github.repository }}
+
+jobs:
+  which:
+    if: >-
+      ${{
+        vars.FACTORY_ENABLED == 'true'
+        && (
+          github.event_name == 'workflow_dispatch'
+          || github.event.pull_request.head.repo.full_name == github.repository
+        )
+      }}
+    runs-on: agent
+    timeout-minutes: 50
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+      FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      head: ${{ steps.pr.outputs.head }}
+      loop: ${{ steps.pr.outputs.loop }}
+      ci: ${{ steps.ci.outputs.ci }}
+      job: ${{ steps.ci.outputs.job }}
+      url: ${{ steps.ci.outputs.url }}
+      review: ${{ steps.collect.outputs.review }}
+      reason: ${{ steps.collect.outputs.reason }}
+    steps:
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
+
+      - name: The project's settings and rules, from main
+        run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
+
+      - name: Which pull request, which commit, and is it in the loop
+        id: pr
+        env:
+          EVENT: ${{ github.event_name }}
+          ASKED_FOR: ${{ inputs.pr }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          . core/factory/forge.sh
+          if [ "$EVENT" = workflow_dispatch ]; then
+            number=$ASKED_FOR
+          else
+            number=$EVENT_PR
+          fi
+          if [[ ! $number =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "Not a pull request number" >&2
+            exit 1
+          fi
+          pull=$(forge_pr_view "$REPO" "$number" headRefOid,labels)
+          if [ "$EVENT" = workflow_dispatch ]; then
+            head=$(jq -r '.headRefOid // ""' <<< "$pull")
+          else
+            head=$EVENT_HEAD
+          fi
+          if [[ ! $head =~ ^[0-9a-f]{40}$ ]]; then
+            echo "No commit" >&2
+            exit 1
+          fi
+          loop=false
+          if [ "$EVENT" != workflow_dispatch ] && jq -e 'any(.labels[]?; .name == "factory")' <<< "$pull" > /dev/null; then
+            loop=true
+          fi
+          echo "pull request $number, commit $head, in the loop: $loop"
+          {
+            echo "number=$number"
+            echo "head=$head"
+            echo "loop=$loop"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Wait for CI on that commit
+        id: ci
+        env:
+          HEAD: ${{ steps.pr.outputs.head }}
+        run: |
+          answer=$(core/factory/review/wait-ci.sh --repo "$REPO" --head "$HEAD")
+          printf '%s\n' "$answer" | grep -E '^(ci|job|url)=' | tee -a "$GITHUB_OUTPUT"
+
+      - name: Collect what the reviewer may see
+        id: collect
+        if: ${{ steps.ci.outputs.ci == 'success' }}
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.pr.outputs.head }}
+        run: |
+          mkdir -p hand/review/inputs
+          answer=$(core/factory/review/collect.sh --repo "$REPO" --pr "$NUMBER" --out hand/review/inputs)
+          review=$(printf '%s\n' "$answer" | sed -n 's/^review=//p' | head -n 1)
+          reason=$(printf '%s\n' "$answer" | sed -n 's/^reason=//p' | head -n 1)
+          head=$(printf '%s\n' "$answer" | sed -n 's/^head=//p' | head -n 1)
+          if [ "$review" = yes ] && [ "$head" != "$HEAD" ]; then
+            review=no
+            reason=moved-on
+          fi
+          case "$reason" in
+            ''|closed|fork|not-owner|docs-only|too-large|moved-on|failed) ;;
+            *) reason=unknown ;;
+          esac
+          [ "$review" = yes ] || { review=no; echo "Not reviewed: ${reason:-unknown}"; }
+          . core/factory/config.sh
+          factory_prompt rubric core/factory/review/rubric.md > hand/review/inputs/rubric.md
+          rules="project/$(factory_rules_file)"
+          if [ -f "$rules" ]; then
+            cp "$rules" hand/review/inputs/project-rules.md
+          else
+            echo "(this project has no rule book)" > hand/review/inputs/project-rules.md
+          fi
+          mkdir -p hand/core handover
+          cp -R core/factory hand/core/factory
+          if [ -d core/stacks ]; then
+            cp -R core/stacks hand/core/stacks
+          fi
+          cp -R project/.factory hand/project-factory
+          tar -czf handover/hand.tgz -C hand .
+          {
+            echo "review=$review"
+            echo "reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Hand it over
+        if: ${{ steps.collect.outputs.review == 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: review-hand
+          path: handover
+          retention-days: 1
+
+  review:
+    needs: which
+    if: ${{ vars.FACTORY_ENABLED == 'true' && needs.which.outputs.review == 'yes' }}
+    runs-on: agent
+    timeout-minutes: 25
+    outputs:
+      outcome: ${{ steps.review.outputs.outcome }}
+      turns: ${{ steps.review.outputs.turns }}
+      cost: ${{ steps.review.outputs.cost }}
+      seconds: ${{ steps.review.outputs.seconds }}
+      denials: ${{ steps.review.outputs.denials }}
+      detail: ${{ steps.review.outputs.detail }}
+    steps:
+      - name: The factory's scripts and what the reviewer may see, from the which job
+        uses: actions/download-artifact@v3
+        with:
+          name: review-hand
+          path: handover
+
+      - name: The pull request's code, to read only
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.which.outputs.number }}
+          HEAD: ${{ needs.which.outputs.head }}
+        run: |
+          mkdir hand
+          tar -xzf handover/hand.tgz -C hand
+          sha=$(hand/core/factory/fetch.sh --dir code --ref "refs/pull/$NUMBER/head" | sed -n 's/^sha=//p')
+          if [ "$sha" != "$HEAD" ]; then
+            echo "The pull request moved on" >&2
+            exit 1
+          fi
+
+      - name: Review
+        id: review
+        timeout-minutes: 15
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FACTORY_CORE: ${{ github.workspace }}/hand/core
+          FACTORY_CONFIG: ${{ github.workspace }}/hand/project-factory/config
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "No Claude token" >&2
+            exit 1
+          fi
+          model=$(bash -c '. hand/core/factory/config.sh && factory_model review')
+          answer=$(hand/core/factory/review/run-review.sh --work hand/review --out findings --code "$GITHUB_WORKSPACE/code" --model "$model")
+          printf '%s\n' "$answer" | grep -E '^(outcome|turns|cost|seconds|denials|detail)=[A-Za-z0-9._-]*$' | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the findings to the gate
+        if: ${{ !cancelled() && steps.review.outputs.outcome == 'findings' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: review-findings
+          path: findings/findings.json
+          retention-days: 7
+
+  gate:
+    needs: [which, review]
+    if: >-
+      ${{
+        vars.FACTORY_ENABLED == 'true'
+        && always()
+        && needs.which.result == 'success'
+        && needs.review.result != 'cancelled'
+        && (needs.which.outputs.ci == 'success' || needs.which.outputs.ci == 'failure')
+      }}
+    runs-on: agent
+    timeout-minutes: 10
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+      FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+      NUMBER: ${{ needs.which.outputs.number }}
+      HEAD: ${{ needs.which.outputs.head }}
+      LOOP: ${{ needs.which.outputs.loop }}
+      CI_RESULT: ${{ needs.which.outputs.ci }}
+      FAILED_JOB: ${{ needs.which.outputs.job }}
+      FAILED_URL: ${{ needs.which.outputs.url }}
+      REVIEW: ${{ needs.which.outputs.review }}
+      REASON: ${{ needs.which.outputs.reason }}
+      OUTCOME: ${{ needs.review.outputs.outcome }}
+      TURNS: ${{ needs.review.outputs.turns }}
+      COST: ${{ needs.review.outputs.cost }}
+      SECONDS_USED: ${{ needs.review.outputs.seconds }}
+      DENIALS: ${{ needs.review.outputs.denials }}
+      DETAIL: ${{ needs.review.outputs.detail }}
+    outputs:
+      fix: ${{ steps.decide.outputs.fix }}
+      issue: ${{ steps.decide.outputs.issue }}
+    steps:
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
+
+      - name: The project's settings, from main
+        run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
+
+      - name: The reviewer's findings
+        if: ${{ needs.review.outputs.outcome == 'findings' }}
+        uses: actions/download-artifact@v3
+        with:
+          name: review-findings
+          path: findings
+
+      - name: Write the review on the pull request
+        if: ${{ needs.which.outputs.review == 'yes' || needs.which.outputs.reason == 'too-large' || needs.which.outputs.reason == 'failed' }}
+        run: |
+          model=$(bash -c '. core/factory/config.sh && factory_model review')
+          comment=core/factory/review/comment.sh
+          if [ "$REASON" = too-large ]; then
+            "$comment" --head "$HEAD" --model "$model" --not-run too-large > comment.md
+          elif [ "$OUTCOME" = findings ] && [ -f findings/findings.json ]; then
+            "$comment" --head "$HEAD" --model "$model" --findings findings/findings.json \
+              --turns "$TURNS" --cost "$COST" --seconds "$SECONDS_USED" --denials "$DENIALS" > comment.md
+          elif [ "$OUTCOME" = unreadable ]; then
+            "$comment" --head "$HEAD" --model "$model" --unreadable > comment.md
+          else
+            "$comment" --head "$HEAD" --model "$model" --not-run failed > comment.md
+          fi
+          . core/factory/forge.sh
+          forge_pr_comment_file "$REPO" "$NUMBER" comment.md
+          echo "review: ${OUTCOME:-did not run} ${DETAIL:-}"
+
+      - name: Decide, and act on the decision
+        id: decide
+        if: ${{ needs.which.outputs.loop == 'true' }}
+        run: |
+          . core/factory/forge.sh
+          mkdir -p gate
+          review=failed
+          if [ "$CI_RESULT" = success ]; then
+            if [ "$OUTCOME" = findings ] && [ -s findings/findings.json ]; then
+              jq -c '.findings' findings/findings.json > gate/findings.json && review=findings
+            elif [ "$OUTCOME" = unreadable ]; then
+              review=unreadable
+            elif [ "$REASON" = too-large ]; then
+              review=too-large
+            fi
+          fi
+          echo "CI $CI_RESULT, review $review"
+          answer=$(core/factory/run-gate.sh --repo "$REPO" --pr "$NUMBER" --head "$HEAD" --ci "$CI_RESULT" \
+            --review "$review" --findings gate/findings.json --review-try 2)
+          printf '%s\n' "$answer"
+          decision=$(printf '%s\n' "$answer" | sed -n 's/^decision=//p' | tail -n 1)
+          issue=$(printf '%s\n' "$answer" | sed -n 's/^issue=//p' | head -n 1)
+          if [ "$decision" != FIX ]; then
+            echo "fix=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! $issue =~ ^[1-9][0-9]{0,6}$ ]]; then
+            echo "No issue for the fix" >&2
+            exit 1
+          fi
+          if [ "$CI_RESULT" = success ]; then
+            ready=$(core/factory/fix/prompt.sh --repo "$REPO" --issue "$issue" --out fix --findings findings/findings.json || true)
+          else
+            : > gate/ci.log
+            url=()
+            [ -z "$FAILED_URL" ] || url=(--ci-url "$FAILED_URL")
+            ready=$(core/factory/fix/prompt.sh --repo "$REPO" --issue "$issue" --out fix --ci-log gate/ci.log --ci-job "${FAILED_JOB:-CI}" "${url[@]}" || true)
+          fi
+          printf '%s\n' "$ready"
+          if ! printf '%s\n' "$ready" | grep -qx 'ready=yes'; then
+            reason=$(printf '%s\n' "$ready" | sed -n 's/^reason=//p' | tr -cd 'a-z-' | head -c 40)
+            forge_pr_comment "$REPO" "$NUMBER" "**Review gate:** the fix agent could not be given its task (${reason:-unknown}). Marked \`needs-human\`."
+            forge_pr_label "$REPO" "$NUMBER" +needs-human -building
+            forge_issue_label "$REPO" "$issue" +needs-human
+            exit 1
+          fi
+          mkdir -p hand/core handover
+          cp -R core/factory hand/core/factory
+          if [ -d core/stacks ]; then
+            cp -R core/stacks hand/core/stacks
+          fi
+          cp -R project/.factory hand/project-factory
+          cp fix/prompt.md hand/prompt.md
+          tar -czf handover/hand.tgz -C hand .
+          {
+            echo "fix=yes"
+            echo "issue=$issue"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Hand the fix over
+        if: ${{ steps.decide.outputs.fix == 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: fix-hand
+          path: handover
+          retention-days: 1
+
+  fix:
+    needs: [which, gate]
+    if: ${{ vars.FACTORY_ENABLED == 'true' && !cancelled() && needs.gate.outputs.fix == 'yes' }}
+    runs-on: agent
+    timeout-minutes: 40
+    outputs:
+      outcome: ${{ steps.agent.outputs.outcome }}
+      turns: ${{ steps.agent.outputs.turns }}
+      seconds: ${{ steps.agent.outputs.seconds }}
+      cost: ${{ steps.agent.outputs.cost }}
+      denials: ${{ steps.agent.outputs.denials }}
+      tools: ${{ steps.agent.outputs.tools }}
+      work: ${{ steps.patch.outputs.result }}
+    steps:
+      - name: The factory's scripts, the project's settings and the task, from the gate
+        uses: actions/download-artifact@v3
+        with:
+          name: fix-hand
+          path: handover
+
+      - name: The branch as the gate saw it, for the agent to work in
+        env:
+          FETCH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.gate.outputs.issue }}
+          BASE: ${{ needs.which.outputs.head }}
+        run: |
+          mkdir hand
+          tar -xzf handover/hand.tgz -C hand
+          sha=$(hand/core/factory/fetch.sh --dir code --ref "factory/issue-$ISSUE" | sed -n 's/^sha=//p')
+          if [ "$sha" != "$BASE" ]; then
+            echo "The branch moved on after the gate asked for this fix" >&2
+            exit 1
+          fi
+
+      - name: factory-check, where the agent cannot write
+        run: |
+          mkdir -p hand/bin
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'exec env FACTORY_CORE=%q FACTORY_CONFIG=%q FACTORY_WORKSPACE=%q %q "$@"\n' \
+              "$GITHUB_WORKSPACE/hand/core" "$GITHUB_WORKSPACE/hand/project-factory/config" "$GITHUB_WORKSPACE/code" "$GITHUB_WORKSPACE/hand/core/factory/check.sh"
+          } > hand/bin/factory-check
+          chmod 755 hand/bin/factory-check
+
+      - name: The project's own setup (from main), on this branch
+        continue-on-error: true
+        run: |
+          if [ -x hand/project-factory/setup.sh ]; then
+            (cd code && "$GITHUB_WORKSPACE/hand/project-factory/setup.sh")
+          fi
+
+      - name: The fix agent
+        id: agent
+        timeout-minutes: 32
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FACTORY_CORE: ${{ github.workspace }}/hand/core
+          FACTORY_CONFIG: ${{ github.workspace }}/hand/project-factory/config
+        run: |
+          PATH="$GITHUB_WORKSPACE/hand/bin:$PATH"
+          answer=$(hand/core/factory/implement/agent.sh --role fix --prompt hand/prompt.md --code code --out run)
+          printf '%s\n' "$answer" | grep -E '^(outcome|turns|seconds|cost|denials|tools)=[A-Za-z0-9_.,]*$' | tee -a "$GITHUB_OUTPUT"
+
+      - name: The agent's work, as a diff against the commit it started from
+        id: patch
+        if: ${{ !cancelled() }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          BASE: ${{ needs.which.outputs.head }}
+        run: |
+          mkdir -p work
+          answer=$(hand/core/factory/implement/make-patch.sh --code code --base "$BASE" --out work/work.patch)
+          printf '%s\n' "$answer" | grep -E '^(result|files)=[a-z0-9]*$' | tee -a "$GITHUB_OUTPUT"
+
+      - name: Hand the work over
+        if: ${{ !cancelled() && steps.patch.outputs.result == 'ok' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: fix-work
+          path: work
+          retention-days: 7
+
+  apply:
+    needs: [which, gate, fix]
+    if: ${{ vars.FACTORY_ENABLED == 'true' && always() && needs.gate.outputs.fix == 'yes' }}
+    runs-on: agent
+    timeout-minutes: 10
+    env:
+      FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+      FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
+      ROLE: fix
+      NUMBER: ${{ needs.gate.outputs.issue }}
+      PR: ${{ needs.which.outputs.number }}
+      BASE: ${{ needs.which.outputs.head }}
+      WORK: ${{ needs.fix.outputs.work }}
+      OUTCOME: ${{ needs.fix.outputs.outcome }}
+      TURNS: ${{ needs.fix.outputs.turns }}
+      SECONDS_USED: ${{ needs.fix.outputs.seconds }}
+      COST: ${{ needs.fix.outputs.cost }}
+      DENIALS: ${{ needs.fix.outputs.denials }}
+      TOOLS: ${{ needs.fix.outputs.tools }}
+    steps:
+      - name: The factory's core, at the pinned version
+        run: |
+          git -c http.extraHeader="Authorization: token $FACTORY_TOKEN" clone -q --depth 1 --branch "$CORE_REF" "$GITHUB_SERVER_URL/$CORE_REPO.git" core
+
+      - name: The project's settings, from main
+        run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
+
+      - name: The agent's work
+        if: ${{ needs.fix.outputs.work == 'ok' }}
+        uses: actions/download-artifact@v3
+        with:
+          name: fix-work
+          path: work
+
+      - name: Apply the work where it is allowed, push it, read it back and report
+        run: |
+          agent=failure
+          [ "$OUTCOME" = success ] && agent=success
+          [[ $TURNS =~ ^[0-9]{1,9}$ ]] || TURNS=0
+          [[ $SECONDS_USED =~ ^[0-9]{1,9}$ ]] || SECONDS_USED=0
+          [[ $DENIALS =~ ^[0-9]{1,9}$ ]] || DENIALS=0
+          [[ $COST =~ ^[0-9]{1,6}(\.[0-9]{1,4})?$ ]] || COST=0
+          case "$WORK" in ok|empty|token) ;; *) WORK="" ;; esac
+          echo "role=$ROLE agent=$agent work=${WORK:-none} tools=${TOOLS:-none}"
+          core/factory/implement/land.sh --repo "$REPO" --role "$ROLE" --issue "$NUMBER" --pr "$PR" --base "$BASE" \
+            --work "$WORK" --patch work/work.patch --dir landing \
+            --agent "$agent" --turns "$TURNS" --seconds "$SECONDS_USED" --cost "$COST" --denials "$DENIALS"

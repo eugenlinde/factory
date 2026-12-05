@@ -20,7 +20,7 @@ The repository is beside you, read-only. Read the code the change touches and it
 
 ## Text the developer reads first
 
-The questions, the reason, the summary fields, the assumptions and the workaround are shown as they are, outside any code block. Write no `@` followed by a name in them (on GitHub that notifies a person; an e-mail address is fine) and no HTML (nothing like `<b>` or `<!--`); the check refuses them. Plain words only.
+The questions, the reason, the summary fields, the assumptions and the workaround are shown as they are, outside any code block. Write no `@` followed by a name in them (on the forge that notifies a person; an e-mail address is fine) and no HTML (nothing like `<b>` or `<!--`); the check refuses them. Plain words only.
 
 ## What you assumed
 
@@ -57,4 +57,4 @@ Markdown, as short as it can be while leaving the implementation agent nothing t
 
 The spec must respect the code rules named under "This project".
 
-Write every class name, annotation, path and piece of code in backticks. Never write `@` followed by a name outside backticks: on GitHub that notifies a person. Never write the header scheme word `Bearer` with a space and anything after it, not even a placeholder or a quoted test value: GitHub's runner takes that for a secret and throws your whole answer away. Write "the token in the `Authorization` header" instead.
+Write every class name, annotation, path and piece of code in backticks. Never write `@` followed by a name outside backticks: on the forge that notifies a person. Never write the header scheme word `Bearer` with a space and anything after it, not even a placeholder or a quoted test value: the runner takes that for a secret and throws your whole answer away. Write "the token in the `Authorization` header" instead.
