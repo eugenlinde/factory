@@ -8,7 +8,7 @@ set -euo pipefail
 
 usage() {
   echo "usage: report.sh refuse --repo R --issue N --reason REASON [--pr N] [--open \"N N\"]" >&2
-  echo "       report.sh empty --repo R --issue N --pr N --branch factory/issue-N --agent success|failure" >&2
+  echo "       report.sh empty --repo R --issue N --pr N --branch factory/issue-N --agent success|failure [--denials N] [--refused LIST] [--said BASE64]" >&2
   echo "       report.sh outside --repo R --issue N --pr N --files FILE" >&2
   echo "       report.sh too-many --repo R --issue N --pr N" >&2
   echo "       report.sh unchecked --repo R --issue N --pr N" >&2
@@ -16,7 +16,7 @@ usage() {
   echo "       report.sh closed --repo R --issue N --pr N --branch factory/issue-N" >&2
   echo "       report.sh finished --repo R --issue N --pr N --model M --agent success|failure --turns N --cost C --seconds N --denials N [--shots URL]" >&2
   echo "       report.sh fixed --repo R --issue N --pr N --model M --agent success|failure --turns N --cost C --seconds N --denials N [--shots URL]" >&2
-  echo "       report.sh unchanged --repo R --issue N --pr N --agent success|failure" >&2
+  echo "       report.sh unchanged --repo R --issue N --pr N --agent success|failure [--denials N] [--refused LIST] [--said BASE64]" >&2
   echo "       report.sh moved --repo R --issue N --pr N" >&2
   echo "       outside, too-many, unchecked, token and closed take --role fix after a fix" >&2
   exit 2
@@ -40,6 +40,8 @@ denials=""
 role=build
 open=""
 shots=""
+refused=""
+said=""
 while [ $# -gt 0 ]; do
   case $1 in
     --repo) repo=${2:-}; shift 2 ;;
@@ -57,6 +59,8 @@ while [ $# -gt 0 ]; do
     --role) role=${2:-}; shift 2 ;;
     --open) open=${2:-}; shift 2 ;;
     --shots) shots=${2:-}; shift 2 ;;
+    --refused) refused=${2:-}; shift 2 ;;
+    --said) said=${2:-}; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -79,6 +83,7 @@ esac
 [ -z "$seconds" ] || [[ $seconds =~ $count ]] || usage
 [ -z "$denials" ] || [[ $denials =~ $count ]] || usage
 [ -z "$cost" ] || [[ $cost =~ ^[0-9]{1,6}(\.[0-9]{1,4})?$ ]] || usage
+[[ $refused =~ ^[A-Za-z0-9_./:,-]*$ ]] && [ "${#refused}" -le 1200 ] && [[ $said =~ ^[A-Za-z0-9+/=]*$ ]] && [ "${#said}" -le 8000 ] || usage
 if [ -n "$shots" ]; then
   server=${GITHUB_SERVER_URL:-}
   runs="${server%/}/$repo/actions/runs/"
@@ -88,6 +93,26 @@ seen=""
 if [ -n "$shots" ]; then
   seen=" [Screenshots of the agent's browser check]($shots) (kept 7 days)."
 fi
+
+why() {
+  local list words
+  if [ -n "$refused" ]; then
+    list=$(tr ',' '\n' <<< "$refused" | sed "s/:/ /; s/^/\`/; s/\$/\`/" | paste -sd ',' - | sed 's/,/, /g')
+    printf '\n\nRefused tool calls (%s in all): %s.' "${denials:-?}" "$list"
+  elif [ -n "$denials" ] && [ "$denials" != 0 ]; then
+    printf '\n\n%s tool calls were refused; the run'"'"'s log does not name them.' "$denials"
+  fi
+  words=$(jq -rn --arg said "$said" '
+    def text: gsub("[\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2066}-\\x{2069}\\x{FEFF}]"; "")
+      | gsub("[\\x{00}-\\x{1F}\\x{7F}]"; " ")
+      | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+      | gsub("(?<c>[\\\\`*_\\[\\]#|~$])"; "\\\(.c)")
+      | gsub("@"; "@\u200b") | gsub("://"; ":\u200b//");
+    ($said | @base64d) | split("\n") | map(text | select(test("\\S"))) | .[0:12] | map("> " + .[0:400]) | join("\n")' 2> /dev/null) || words=""
+  if [ -n "$words" ]; then
+    printf '\n\nThe agent'"'"'s last words:\n\n%s' "$words"
+  fi
+}
 
 marker='<!-- factory-implement -->'
 
@@ -150,7 +175,7 @@ case $what in
     fi
     try forge_pr_close "$repo" "$pr" "The implementation agent committed no change. Closed; the branch is deleted."
     try remove_branch
-    try on_issue "**$who:** no change was written. $how Pull request #$pr is closed and its branch deleted. $again"
+    try on_issue "**$who:** no change was written. $how Pull request #$pr is closed and its branch deleted. $again$(why)"
     ;;
 
   outside)
@@ -227,7 +252,7 @@ case $what in
     if [ "$agent" = failure ]; then
       how="Its run ended with an error (token, usage limit, time limit or the agent itself); the run's log has the reason."
     fi
-    try on_pr "**Fix agent:** committed nothing. $how Without a new commit there is no next round, so this pull request is marked \`needs-human\`."
+    try on_pr "**Fix agent:** committed nothing. $how Without a new commit there is no next round, so this pull request is marked \`needs-human\`.$(why)"
     try forge_pr_label "$repo" "$pr" +needs-human
     try forge_issue_label "$repo" "$issue" +needs-human
     try on_issue "**Fix agent:** pull request #$pr was not fixed: the agent committed nothing. It is marked \`needs-human\`."
