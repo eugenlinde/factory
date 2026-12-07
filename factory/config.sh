@@ -60,6 +60,17 @@ factory_model() {
   esac
 }
 
+factory_fallback_model() {
+  case $1 in
+    implement | fix) printf '\n' ;;
+    review | spec) printf '%s\n' claude-opus-5-5 ;;
+    *)
+      echo "factory: no model for the role $1" >&2
+      return 2
+      ;;
+  esac
+}
+
 factory_writable_paths() {
   local path value paths=() listed=()
   value=$(factory_config writable_paths) || return

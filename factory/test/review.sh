@@ -486,7 +486,7 @@ begin "the reviewer is called restricted, read-only, in the work directory"
 STUB_CLAUDE_OUTPUTS="$(result "$GOOD")"
 export STUB_CLAUDE_OUTPUTS
 review
-for argument in "-p" "--restricted" "--tools" "Read,Grep,Glob" "--strict-mcp-config" "--permission-mode" "dontAsk" "--no-session-persistence" "--output-format" "json" "--json-schema" "--model" "test-model" "--add-dir" "$CASE_DIR/code" "--max-budget-usd"; do
+for argument in "-p" "--restricted" "--tools" "Read,Grep,Glob" "--strict-mcp-config" "--permission-mode" "dontAsk" "--no-session-persistence" "--output-format" "stream-json" "--verbose" "--json-schema" "--model" "test-model" "--add-dir" "$CASE_DIR/code" "--max-budget-usd"; do
   expect_log_line "claude-arg: $argument"
 done
 expect_log_line "claude-cwd: work"
@@ -589,6 +589,112 @@ expect_output "detail=error-success-max_budget-429"
 expect_output "cost=5.02"
 expect_output "turns=30"
 expect_not_in_output "private text"
+end
+
+limit_hit() {
+  local file="$CASE_DIR/limit-$RANDOM.jsonl"
+  {
+    jq -cn '{type: "system", subtype: "init", model: "test-model"}'
+    jq -cn '{type: "rate_limit_event", rate_limit_info: {status: "rejected", rateLimitType: "seven_day", utilization: 1}}'
+    jq -cn '{type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", result: "You have hit your limit", num_turns: 1, duration_ms: 100, total_cost_usd: 0.01, permission_denials: []}'
+  } > "$file"
+  echo "$file"
+}
+
+models() {
+  grep -A1 -xF -- "claude-arg: --model" "$STUB_LOG" | sed -n 's/^claude-arg: //p' | grep -vxF -- --model | paste -sd ' ' -
+}
+
+begin "the model that answered is reported"
+STUB_CLAUDE_OUTPUTS="$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review
+expect_output "model=test-model"
+end
+
+begin "a model at its usage limit hands the review to Opus in the same run"
+STUB_CLAUDE_OUTPUTS="$(limit_hit):$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review
+expect_status 0
+expect_output "outcome=findings"
+expect_output "model=claude-opus-5-5"
+expect_output "turns=8"
+expect_output "cost=0.44"
+if [ "$(models)" != "test-model claude-opus-5-5" ]; then fail "the models called were: $(models)"; fi
+end
+
+begin "an API error 429 without a limit event is a limit too"
+ERR="$CASE_DIR/err-429.json"
+jq -cn '{type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", api_error_status: 429, result: "rate limited", num_turns: 1, duration_ms: 100, total_cost_usd: 0, permission_denials: []}' > "$ERR"
+STUB_CLAUDE_OUTPUTS="$ERR:$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review
+expect_output "outcome=findings"
+expect_output "model=claude-opus-5-5"
+end
+
+begin "a limit that ends the call with no result hands over too"
+LIMIT_ONLY="$CASE_DIR/limit-only.jsonl"
+jq -cn '{type: "rate_limit_event", rate_limit_info: {status: "rejected"}}' > "$LIMIT_ONLY"
+STUB_CLAUDE_OUTPUTS="$LIMIT_ONLY:$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review
+expect_output "outcome=findings"
+expect_output "model=claude-opus-5-5"
+end
+
+begin "Opus at its limit too is failed, and nothing is tried a third time"
+STUB_CLAUDE_OUTPUTS="$(limit_hit):$(limit_hit):$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review
+expect_output "outcome=failed"
+expect_output "model=claude-opus-5-5"
+if [ "$(calls)" != "2" ]; then fail "expected exactly two calls"; fi
+end
+
+begin "a review on Opus at its limit has nothing to fall back to"
+STUB_CLAUDE_OUTPUTS="$(limit_hit):$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review claude-opus-5-5
+expect_output "outcome=failed"
+if [ "$(calls)" != "1" ]; then fail "expected exactly one call"; fi
+end
+
+begin "the hand-over does not use up the second try for an unreadable answer"
+STUB_CLAUDE_OUTPUTS="$(limit_hit):$(result '{"reviewed":true,"summary":"x","findings":"none"}'):$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review
+expect_output "outcome=findings"
+if [ "$(calls)" != "3" ]; then fail "expected exactly three calls"; fi
+if [ "$(models)" != "test-model claude-opus-5-5 claude-opus-5-5" ]; then fail "the models called were: $(models)"; fi
+end
+
+begin "a review that ends near the limit keeps its model and its answer"
+NEAR="$CASE_DIR/near.jsonl"
+{
+  jq -cn '{type: "rate_limit_event", rate_limit_info: {status: "allowed_warning", utilization: 0.97}}'
+  cat "$(result "$GOOD")"
+} > "$NEAR"
+export STUB_CLAUDE_OUTPUTS="$NEAR"
+review
+expect_output "outcome=findings"
+expect_output "model=test-model"
+if [ "$(calls)" != "1" ]; then fail "expected exactly one call"; fi
+end
+
+begin "an error that is not a limit is not handed over"
+ERR="$CASE_DIR/err-401.jsonl"
+{
+  jq -cn '{type: "rate_limit_event", rate_limit_info: {status: "allowed_warning"}}'
+  jq -cn '{type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", api_error_status: 401, result: "bad token", num_turns: 1, duration_ms: 100, total_cost_usd: 0, permission_denials: []}'
+} > "$ERR"
+STUB_CLAUDE_OUTPUTS="$ERR:$(result "$GOOD")"
+export STUB_CLAUDE_OUTPUTS
+review
+expect_output "outcome=failed"
+expect_output "model=test-model"
+if [ "$(calls)" != "1" ]; then fail "expected exactly one call"; fi
 end
 
 begin "a call that exits with an error and says why is failed with that reason"

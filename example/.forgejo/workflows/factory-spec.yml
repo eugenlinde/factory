@@ -130,6 +130,7 @@ jobs:
       seconds: ${{ steps.spec.outputs.seconds }}
       denials: ${{ steps.spec.outputs.denials }}
       detail: ${{ steps.spec.outputs.detail }}
+      model: ${{ steps.spec.outputs.model }}
     steps:
       - name: The factory's scripts and what the agent may see, from the collect job
         uses: actions/download-artifact@v3
@@ -160,7 +161,7 @@ jobs:
           fi
           model=$(bash -c '. hand/core/factory/config.sh && factory_model spec')
           answer=$(hand/core/factory/spec/run-spec.sh --work hand/spec/work --out reply --code "$GITHUB_WORKSPACE/code" --model "$model")
-          printf '%s\n' "$answer" | grep -E '^(outcome|turns|cost|seconds|denials|detail)=[A-Za-z0-9._-]*$' | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "$answer" | grep -E '^(outcome|model|turns|cost|seconds|denials|detail)=[A-Za-z0-9._-]*$' | tee -a "$GITHUB_OUTPUT"
 
       - name: Hand the reply to the writer
         if: ${{ !cancelled() && steps.spec.outputs.outcome == 'reply' }}
@@ -213,10 +214,11 @@ jobs:
           SECONDS_USED: ${{ needs.agent.outputs.seconds }}
           DENIALS: ${{ needs.agent.outputs.denials }}
           DETAIL: ${{ needs.agent.outputs.detail }}
+          MODEL: ${{ needs.agent.outputs.model }}
         run: |
           mkdir hand
           tar -xzf handover/hand.tgz -C hand
-          model=$(bash -c '. core/factory/config.sh && factory_model spec')
+          model=${MODEL:-$(bash -c '. core/factory/config.sh && factory_model spec')}
           write=core/factory/spec/write.sh
           numbers=(--repo "$REPO" --issue "$NUMBER" --run "$RUN_NUMBER" --model "$model" --turns "${TURNS:-0}" --seconds "${SECONDS_USED:-0}" --cost "${COST:-0}" --out written)
           status=0

@@ -957,6 +957,20 @@ case " $ENVIRONMENT " in *" GH_TOKEN "*) fail "GH_TOKEN reached the spec agent" 
 case " $ENVIRONMENT " in *" FACTORY_TOKEN "*) fail "FACTORY_TOKEN reached the spec agent" ;; esac
 end
 
+begin "a spec agent at its usage limit hands the spec to Opus"
+LIMIT="$CASE_DIR/limit.jsonl"
+{
+  jq -cn '{type: "rate_limit_event", rate_limit_info: {status: "rejected"}}'
+  jq -cn '{type: "result", subtype: "success", is_error: true, terminal_reason: "api_error", result: "You have hit your limit", num_turns: 1, duration_ms: 100, total_cost_usd: 0, permission_denials: []}'
+} > "$LIMIT"
+STUB_CLAUDE_OUTPUTS="$LIMIT:$(result "$SPEC_REPLY")"
+export STUB_CLAUDE_OUTPUTS
+spec_run claude-fable-5-2
+expect_output "outcome=reply"
+expect_output "model=claude-opus-5-5"
+if [ "$(calls)" != "2" ]; then fail "expected exactly two calls"; fi
+end
+
 begin "two unreadable replies are unreadable"
 STUB_CLAUDE_OUTPUTS="$(result "$(reply_with '.what = ""')"):$(result 'null')"
 export STUB_CLAUDE_OUTPUTS

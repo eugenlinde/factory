@@ -29,7 +29,8 @@ mkdir -p "$out"
 rm -f "$out/findings.json"
 prompt=$(mktemp)
 factory_prompt review "$HERE/prompt.md" > "$prompt"
-answer=$("$(dirname "$HERE")/run-agent.sh" --work "$work" --out "$out" --code "$code" --model "$model" \
+fallback=$(factory_fallback_model review)
+answer=$("$(dirname "$HERE")/run-agent.sh" --work "$work" --out "$out" --code "$code" --model "$model" --fallback "$fallback" \
   --prompt "$prompt" --schema "$HERE/findings-schema.json" --check "$HERE/check-findings.sh" \
   --code-label "with the change applied")
 if [ -f "$out/answer.json" ]; then

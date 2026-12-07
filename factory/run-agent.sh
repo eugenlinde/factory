@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: run-agent.sh --work DIR --out DIR --code DIR --model MODEL --prompt FILE --schema FILE --check SCRIPT [--code-label TEXT]" >&2
+  echo "usage: run-agent.sh --work DIR --out DIR --code DIR --model MODEL [--fallback MODEL] --prompt FILE --schema FILE --check SCRIPT [--code-label TEXT]" >&2
   exit 2
 }
 
@@ -10,6 +10,7 @@ work=""
 out=""
 code=""
 model=""
+fallback=""
 prompt_file=""
 schema_file=""
 check=""
@@ -20,6 +21,7 @@ while [ $# -gt 0 ]; do
     --out) out=${2:-}; shift 2 ;;
     --code) code=${2:-}; shift 2 ;;
     --model) model=${2:-}; shift 2 ;;
+    --fallback) fallback=${2:-}; shift 2 ;;
     --prompt) prompt_file=${2:-}; shift 2 ;;
     --schema) schema_file=${2:-}; shift 2 ;;
     --check) check=${2:-}; shift 2 ;;
@@ -29,6 +31,7 @@ while [ $# -gt 0 ]; do
 done
 [ -d "$work" ] && [ -d "$code" ] && [ -n "$out" ] && [[ $model =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || usage
 [ -f "$prompt_file" ] && [ -f "$schema_file" ] && [ -x "$check" ] || usage
+[ -z "$fallback" ] || [[ $fallback =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || usage
 
 schema=$(jq -c . "$schema_file")
 prompt="$(cat "$prompt_file")
@@ -50,27 +53,50 @@ number() {
   jq -r "$1" "$2" 2>/dev/null | grep -Ex '[0-9]+(\.[0-9]+)?' || echo 0
 }
 
+at_limit() {
+  jq -e -Rn '[inputs | fromjson? | select(type == "object")]
+    | any(.type == "rate_limit_event" and .rate_limit_info.status? == "rejected")
+      or any(.type == "result" and .is_error == true and .terminal_reason == "api_error" and .api_error_status == 429)' "$1" >/dev/null 2>&1
+}
+
 keep=(PATH="$PATH" HOME="${HOME:-/tmp}" CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-}")
 for name in ${AGENT_KEEP_ENV:-}; do
   [[ $name =~ ^[A-Z_][A-Z0-9_]*$ ]] && keep+=("$name=${!name:-}")
 done
 
-attempts="1 2"
+tries=2
 if [[ ${CLAUDE_CODE_OAUTH_TOKEN:-} =~ [[:space:][:cntrl:]] ]]; then
-  attempts=""
+  tries=0
   outcome=failed
   detail="token-has-a-line-break-or-a-space"
 fi
 
-for attempt in $attempts; do
-  result="$out/result-$attempt.json"
+attempt=0
+calls=0
+while [ "$attempt" -lt "$tries" ]; do
+  attempt=$((attempt + 1))
+  calls=$((calls + 1))
+  stream="$out/stream-$calls.jsonl"
+  result="$out/result-$calls.json"
   status=0
   (
     cd "$work" && env -i "${keep[@]}" claude -p "$prompt" \
       --restricted --tools "Read,Grep,Glob" --strict-mcp-config --permission-mode dontAsk \
-      --no-session-persistence --output-format json --json-schema "$schema" \
+      --no-session-persistence --output-format stream-json --verbose --json-schema "$schema" \
       --model "$model" --add-dir "$code" --max-budget-usd 5 < /dev/null
-  ) > "$result" 2> "$out/stderr-$attempt.txt" || status=$?
+  ) > "$stream" 2> "$out/stderr-$calls.txt" || status=$?
+  jq -cRn '[inputs | fromjson? | select(type == "object" and .type == "result")] | last // empty' "$stream" > "$result" 2>/dev/null || : > "$result"
+
+  if [ -n "$fallback" ] && [ "$model" != "$fallback" ] && at_limit "$stream" \
+    && ! { [ "$status" -eq 0 ] && [ "$(jq -r '.is_error' "$result" 2>/dev/null)" = false ]; }; then
+    turns=$((turns + $(number '.num_turns | floor' "$result")))
+    cost=$(jq -rn --arg before "$cost" --arg now "$(number '.total_cost_usd' "$result")" '($before | tonumber) + ($now | tonumber)')
+    seconds=$((seconds + $(number '(.duration_ms // 0) / 1000 | floor' "$result")))
+    echo "$model is at its usage limit; $fallback takes over"
+    model=$fallback
+    attempt=$((attempt - 1))
+    continue
+  fi
 
   if ! jq -es 'length == 1 and (.[0] | type == "object" and (.is_error | type == "boolean")
         and (.num_turns | type == "number") and (.permission_denials | type == "array"))' "$result" >/dev/null 2>&1; then
@@ -98,8 +124,8 @@ for attempt in $attempts; do
   fi
 
   jq -c '.structured_output // empty' "$result" > "$out/candidate.json"
-  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && grep -qF -- "$CLAUDE_CODE_OAUTH_TOKEN" "$result"; then
-    rm -f "$out/candidate.json" "$result"
+  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && grep -qF -- "$CLAUDE_CODE_OAUTH_TOKEN" "$stream"; then
+    rm -f "$out/candidate.json" "$result" "$stream"
     outcome=failed
     detail="answer-held-the-token"
     break
@@ -114,6 +140,7 @@ for attempt in $attempts; do
 done
 
 echo "outcome=$outcome"
+echo "model=$model"
 echo "turns=$turns"
 echo "cost=$(jq -rn --arg cost "$cost" '(($cost | tonumber) * 100 | round) / 100')"
 echo "seconds=$seconds"

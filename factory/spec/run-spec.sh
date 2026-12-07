@@ -29,7 +29,8 @@ mkdir -p "$out"
 rm -f "$out/reply.json"
 prompt=$(mktemp)
 factory_prompt spec "$HERE/prompt.md" > "$prompt"
-answer=$("$(dirname "$HERE")/run-agent.sh" --work "$work" --out "$out" --code "$code" --model "$model" \
+fallback=$(factory_fallback_model spec)
+answer=$("$(dirname "$HERE")/run-agent.sh" --work "$work" --out "$out" --code "$code" --model "$model" --fallback "$fallback" \
   --prompt "$prompt" --schema "$HERE/reply-schema.json" --check "$HERE/check-reply.sh" \
   --code-label "(main, as it is now)")
 if [ -f "$out/answer.json" ]; then

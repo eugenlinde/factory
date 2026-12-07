@@ -109,6 +109,13 @@ merge, fix rounds, estimated cost).
      project's own, and the folders kept after the agent's run are every
      `test-results/` (Playwright's default).
 
+     The spec and review agents run on Fable. When Fable's usage limit
+     stops a run (a `rate_limit_event` with status `rejected`, or API error
+     429), the same job runs the agent again on Opus at once; it fails in
+     seconds and uses none of the limit, so nothing waits or errors. The
+     comment names the model that answered. The implementation and fix
+     agents run on Sonnet and have no fallback.
+
    - `check.sh` — only if you have checks no pack covers. It must be
      executable. `check.sh --list` prints its check names, one per line,
      each made of `a-z`, `0-9` and `-`; `check.sh NAME` runs one. The

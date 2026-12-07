@@ -158,6 +158,7 @@ jobs:
       seconds: ${{ steps.review.outputs.seconds }}
       denials: ${{ steps.review.outputs.denials }}
       detail: ${{ steps.review.outputs.detail }}
+      model: ${{ steps.review.outputs.model }}
     steps:
       - name: The factory's scripts and what the reviewer may see, from the which job
         uses: actions/download-artifact@v3
@@ -193,7 +194,7 @@ jobs:
           fi
           model=$(bash -c '. hand/core/factory/config.sh && factory_model review')
           answer=$(hand/core/factory/review/run-review.sh --work hand/review --out findings --code "$GITHUB_WORKSPACE/code" --model "$model")
-          printf '%s\n' "$answer" | grep -E '^(outcome|turns|cost|seconds|denials|detail)=[A-Za-z0-9._-]*$' | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "$answer" | grep -E '^(outcome|model|turns|cost|seconds|denials|detail)=[A-Za-z0-9._-]*$' | tee -a "$GITHUB_OUTPUT"
 
       - name: Hand the findings to the gate
         if: ${{ !cancelled() && steps.review.outputs.outcome == 'findings' }}
@@ -232,6 +233,7 @@ jobs:
       SECONDS_USED: ${{ needs.review.outputs.seconds }}
       DENIALS: ${{ needs.review.outputs.denials }}
       DETAIL: ${{ needs.review.outputs.detail }}
+      MODEL: ${{ needs.review.outputs.model }}
     outputs:
       fix: ${{ steps.decide.outputs.fix }}
       issue: ${{ steps.decide.outputs.issue }}
@@ -253,7 +255,7 @@ jobs:
       - name: Write the review on the pull request
         if: ${{ needs.which.outputs.review == 'yes' || needs.which.outputs.reason == 'too-large' || needs.which.outputs.reason == 'failed' }}
         run: |
-          model=$(bash -c '. core/factory/config.sh && factory_model review')
+          model=${MODEL:-$(bash -c '. core/factory/config.sh && factory_model review')}
           comment=core/factory/review/comment.sh
           if [ "$REASON" = too-large ]; then
             "$comment" --head "$HEAD" --model "$model" --not-run too-large > comment.md
