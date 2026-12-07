@@ -21,9 +21,8 @@ done
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] && [[ $head =~ ^[0-9a-f]{40}$ ]] || usage
 
 wait_seconds=${FACTORY_WAIT_SECONDS:-30}
-tries=${FACTORY_WAIT_TRIES:-80}
+tries=50
 [[ $wait_seconds =~ ^[0-9]{1,3}$ ]] || wait_seconds=30
-[[ $tries =~ ^[1-9][0-9]{0,3}$ ]] || tries=80
 
 for ((try = 1; try <= tries; try++)); do
   ci=$(forge_commit_statuses "$repo" "$head" 2> /dev/null | jq -c '[.[] | select((.context // "") | startswith("CI / "))]' 2> /dev/null || echo '[]')

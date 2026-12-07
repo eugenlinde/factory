@@ -35,7 +35,7 @@ run_all() {
   printf '%s|%s\n' "$status" "$(paste -sd ',' - <<< "$out")"
 }
 
-mkdir -p "$WORK/core/stacks/go" "$WORK/core/stacks/py" "$WORK/repo/backend-go" "$WORK/repo/.factory"
+mkdir -p "$WORK/core/stacks/go" "$WORK/core/stacks/py" "$WORK/repo/backend-go" "$WORK/repo/.factory/stacks/go"
 export FACTORY_CORE="$WORK/core"
 export FACTORY_CONFIG="$WORK/repo/.factory/config"
 printf '%s\n' 'checks=test lint' > "$WORK/core/stacks/go/pack.conf"
@@ -57,25 +57,25 @@ check "a shell metacharacter is refused" "2|factory: check not allowed: go:test;
 check "no argument is refused" "2|factory: check not allowed: " "$(run)"
 check "a pack check's own failure passes through" "2|$WORK/repo/backend-go lint" "$(run go:lint)"
 
-printf '%s\n' 'echo before >> "$FACTORY_WORKSPACE/order"' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'echo before >> "$FACTORY_WORKSPACE/order"' > "$WORK/repo/.factory/stacks/go/before.sh"
 printf '%s\n' 'echo check >> "$FACTORY_WORKSPACE/order"' > "$WORK/core/stacks/go/check.sh"
 run go:test > /dev/null
 check "before.sh runs first" "before|check" "$(paste -sd '|' - < "$WORK/repo/order")"
-check "before.sh output on success is not shown" "0|" "$(printf '%s\n' 'echo noisy' > "$WORK/core/stacks/go/before.sh"; printf '%s\n' ':' > "$WORK/core/stacks/go/check.sh"; run go:test)"
+check "before.sh output on success is not shown" "0|" "$(printf '%s\n' 'echo noisy' > "$WORK/repo/.factory/stacks/go/before.sh"; printf '%s\n' ':' > "$WORK/core/stacks/go/check.sh"; run go:test)"
 
 rm -f "$WORK/repo/order"
-printf '%s\n' 'echo starting' 'echo "db down"' 'exit 1' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'echo starting' 'echo "db down"' 'exit 1' > "$WORK/repo/.factory/stacks/go/before.sh"
 printf '%s\n' 'echo ran >> "$FACTORY_WORKSPACE/order"' > "$WORK/core/stacks/go/check.sh"
 check "a failing before.sh stops the check" "1|db down" "$(run go:test)"
 check "the pack check did not run" "no" "$([ -e "$WORK/repo/order" ] && echo yes || echo no)"
 check "the failure names the hook and shows its output" "1|factory: before.sh failed,starting,db down" "$(run_all go:test)"
-printf '%s\n' 'seq 1 50' 'exit 1' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'seq 1 50' 'exit 1' > "$WORK/repo/.factory/stacks/go/before.sh"
 check "only the last 30 lines of the hook are shown" "31" "$(run_all go:test | tr ',' '\n' | wc -l | tr -d ' ')"
 
-printf '%s\n' 'export X=from-hook' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'export X=from-hook' > "$WORK/repo/.factory/stacks/go/before.sh"
 printf '%s\n' 'echo "$X"' > "$WORK/core/stacks/go/check.sh"
 check "before.sh exports reach the check" "0|from-hook" "$(run go:test)"
-printf '%s\n' 'sleep 30 &' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'sleep 30 &' > "$WORK/repo/.factory/stacks/go/before.sh"
 printf '%s\n' 'echo done' > "$WORK/core/stacks/go/check.sh"
 SECONDS=0
 result=$(run go:test)
@@ -84,12 +84,13 @@ elapsed=slow
 check "a background daemon in before.sh does not hang the check" "0|done fast" "$result $elapsed"
 pkill -f 'sleep 30' 2> /dev/null
 
-mkdir -p "$WORK/repo/.factory/stacks/go"
 : > "$WORK/repo/.factory/stacks/go/before.sh"
 printf '%s\n' 'echo ok' > "$WORK/core/stacks/go/check.sh"
-check "an empty project before.sh is skipped" "0|ok" "$(run go:test)"
-rm "$WORK/repo/.factory/stacks/go/before.sh"
-rm "$WORK/core/stacks/go/before.sh"
+check "an empty before.sh is skipped" "0|ok" "$(run go:test)"
+printf '%s\n' 'exit 1' > "$WORK/core/stacks/go/before.sh"
+printf '%s\n' 'echo project' > "$WORK/repo/.factory/stacks/go/check.sh"
+check "a pack's own before.sh and a project's check.sh are not used" "0|ok" "$(run go:test)"
+rm "$WORK/repo/.factory/stacks/go/before.sh" "$WORK/core/stacks/go/before.sh" "$WORK/repo/.factory/stacks/go/check.sh"
 
 rmdir "$WORK/repo/backend-go"
 check "a missing directory fails" "1|factory: no directory backend-go" "$(run go:test)"
@@ -102,7 +103,7 @@ printf '%s\n' 'stacks=rust@x' > "$FACTORY_CONFIG"
 check "an unknown stack passes its status through" "2|factory: unknown stack rust" "$(run rust:test)"
 
 printf '%s\n' 'stacks=go@backend-go' 'go_version=1.27' > "$FACTORY_CONFIG"
-check "a removed config key stops every check, naming the key" "2|factory: config key go_version is no longer read; remove it from $FACTORY_CONFIG" "$(run e2e)"
+check "an unknown config key stops every check, naming the key" "2|factory: unknown config key go_version in $FACTORY_CONFIG" "$(run e2e)"
 
 : > "$FACTORY_CONFIG"
 rm "$WORK/repo/.factory/check.sh"

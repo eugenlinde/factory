@@ -33,7 +33,7 @@ done
 [[ $turns =~ ^[0-9]*$ ]] && [[ $cost =~ ^[0-9.]*$ ]] && [[ $seconds =~ ^[0-9]*$ ]] && [[ $denials =~ ^[0-9]*$ ]] || usage
 
 short=${head:0:7}
-limit=${REVIEW_COMMENT_LIMIT:-55000}
+limit=55000
 echo "<!-- factory-review -->"
 
 footer() {

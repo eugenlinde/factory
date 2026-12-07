@@ -33,7 +33,6 @@ jobs:
     env:
       FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
       FACTORY_CONFIG: ${{ github.workspace }}/project/.factory/config
-      FACTORY_WAIT_TRIES: "50"
     outputs:
       number: ${{ steps.pr.outputs.number }}
       head: ${{ steps.pr.outputs.head }}
@@ -303,10 +302,9 @@ jobs:
           if [ "$CI_RESULT" = success ]; then
             ready=$(core/factory/fix/prompt.sh --repo "$REPO" --issue "$issue" --out fix --findings findings/findings.json || true)
           else
-            : > gate/ci.log
             url=()
             [ -z "$FAILED_URL" ] || url=(--ci-url "$FAILED_URL")
-            ready=$(core/factory/fix/prompt.sh --repo "$REPO" --issue "$issue" --out fix --ci-log gate/ci.log --ci-job "${FAILED_JOB:-CI}" "${url[@]}" || true)
+            ready=$(core/factory/fix/prompt.sh --repo "$REPO" --issue "$issue" --out fix --ci-job "${FAILED_JOB:-CI}" "${url[@]}" || true)
           fi
           printf '%s\n' "$ready"
           if ! printf '%s\n' "$ready" | grep -qx 'ready=yes'; then

@@ -10,7 +10,7 @@ step() {
   shift
   if ! "$@" > "$log" 2>&1; then
     echo "FAIL $label"
-    tail -n "${TAIL:-30}" "$log"
+    tail -n 30 "$log"
     exit 1
   fi
 }

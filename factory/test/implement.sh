@@ -1491,34 +1491,19 @@ expect_file_has "$CASE_DIR/out/prompt.md" "no-test"
 expect_file_has "$CASE_DIR/out/prompt.md" "Another user reads the entry."
 end
 
-begin "a red CI becomes the prompt: the failed job and the end of its log"
+begin "a red CI points the agent to the failed job and the run"
 issue OPEN owner factory
-seq 1 1000 | sed 's/^/log line /' > "$CASE_DIR/ci.log"
-fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend
-expect_status 0
-expect_output "ready=yes"
-expect_file_has "$CASE_DIR/out/prompt.md" "backend"
-expect_file_has "$CASE_DIR/out/prompt.md" "log line 1000"
-expect_file_has "$CASE_DIR/out/prompt.md" "log line 701"
-if grep -q "log line 700$" "$CASE_DIR/out/prompt.md"; then fail "more than the last 300 lines of the log"; fi
-end
-
-begin "a red CI without a log points the agent to the run"
-issue OPEN owner factory
-: > "$CASE_DIR/ci.log"
-fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend --ci-url https://forge.test/owner/repo/actions/runs/9
+fix_prompt --ci-job backend --ci-url https://forge.test/owner/repo/actions/runs/9
 expect_status 0
 expect_output "ready=yes"
 expect_file_has "$CASE_DIR/out/prompt.md" "The job \`backend\` failed."
 expect_file_has "$CASE_DIR/out/prompt.md" "https://forge.test/owner/repo/actions/runs/9"
 expect_file_has "$CASE_DIR/out/prompt.md" "Its log could not be read"
-expect_file_lacks "$CASE_DIR/out/prompt.md" "~~~~"
 end
 
-begin "a red CI without a log or a run address still gives a prompt"
+begin "a red CI without a run address still gives a prompt"
 issue OPEN owner factory
-: > "$CASE_DIR/ci.log"
-fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend
+fix_prompt --ci-job backend
 expect_status 0
 expect_output "ready=yes"
 expect_file_has "$CASE_DIR/out/prompt.md" "Its log could not be read"
@@ -1526,17 +1511,8 @@ end
 
 begin "a run address that is not a plain web address is refused"
 issue OPEN owner factory
-printf 'x\n' > "$CASE_DIR/ci.log"
-fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend --ci-url 'javascript:alert(1)'
+fix_prompt --ci-job backend --ci-url 'javascript:alert(1)'
 expect_status 2
-end
-
-begin "control characters in the log are dropped"
-issue OPEN owner factory
-printf 'ok \033[31mred\033[0m end\n' > "$CASE_DIR/ci.log"
-fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job backend
-expect_status 0
-if LC_ALL=C grep -q $'\033' "$CASE_DIR/out/prompt.md"; then fail "an escape character reached the prompt"; fi
 end
 
 begin "an issue written by someone else gives no prompt"
@@ -1566,12 +1542,11 @@ end
 
 begin "a job name that is not plain is refused"
 issue OPEN owner factory
-printf 'x\n' > "$CASE_DIR/ci.log"
-fix_prompt --ci-log "$CASE_DIR/ci.log" --ci-job 'backend; id'
+fix_prompt --ci-job 'backend; id'
 expect_status 2
 end
 
-begin "neither findings nor a log is refused"
+begin "neither findings nor a failed job is refused"
 fix_prompt
 expect_status 2
 expect_no_calls

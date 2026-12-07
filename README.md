@@ -69,9 +69,9 @@ merge, fix rounds, estimated cost).
 - **The scripts that decide what runs come from trusted code only**: the
   core at the pinned tag, the project's `.factory/` from `main`, and the
   workflows from `main` (`pull_request_target`). Never from the pull
-  request. This includes stack packs: a pack's `check.sh`, `before.sh`
-  and prompt add-ons come from the core tag, or from the project's
-  `.factory/stacks/` on `main`. The code those scripts run is the agent's
+  request. This includes stack packs: a pack's `check.sh` and prompt
+  add-ons come from the core tag, and a project's `before.sh` from the
+  project's `.factory/stacks/` on `main`. The code those scripts run is the agent's
   branch, as in normal CI. "Where the agent cannot write" means the
   agent's edit tools, not the code it writes.
 - **No merge, no deploy.** The factory never merges, and has no access to
@@ -102,13 +102,12 @@ merge, fix rounds, estimated cost).
      | `writable_paths` | folders the agents may write, each ending in `/`, separated by spaces |
      | `stacks` | stack packs the project uses, as `pack@directory`, separated by spaces (see Stack packs) |
 
-     Any other key stops the factory with an error that names it, so a
-     config written for an older version fails loudly instead of being
-     half read. What used to be configurable is now fixed: two factory
-     pull requests open at once, the reviewer's rule book is `CLAUDE.md`,
-     each agent's model, the agent may run every check of its packs plus
-     the project's own, and the folders kept after the agent's run are
-     every `test-results/` (Playwright's default).
+     Any other key stops the factory with an error that names it.
+     Everything else is fixed: two factory pull requests open at once,
+     the reviewer's rule book is `CLAUDE.md`, each agent's model and
+     budget, the agent may run every check of its packs plus the
+     project's own, and the folders kept after the agent's run are every
+     `test-results/` (Playwright's default).
 
    - `check.sh` — only if you have checks no pack covers. It must be
      executable. `check.sh --list` prints its check names, one per line,
@@ -118,8 +117,8 @@ merge, fix rounds, estimated cost).
    - `setup.sh` — installs what the checks need in the agent's job (runs
      on the branch, from `main`'s copy of the script). Packs do not install
      libraries; the example's runs `npm ci`.
-   - `stacks/<pack>/` — only to override or extend a pack (see Stack
-     packs).
+   - `stacks/<pack>/before.sh` — only if a pack's checks need something
+     running first (see Stack packs).
    - `prompts/spec.md`, `implement.md`, `fix.md`, `review.md`, `rubric.md`
      — what is particular to your project (the places, the checks, the
      code rules, what counts as a test). Each is appended to the core
@@ -162,7 +161,6 @@ A pack holds these files:
 | `check.sh NAME` | runs one check in the project's folder; exit 0 is green. Prints a short summary, and the end of the log when it fails |
 | `implement.md` | rules added to the implementation and fix agents' prompt |
 | `review.md` | rules added to the review agent's prompt |
-| `before.sh` | optional, see below. No shipped pack has one |
 | `fixture/` | tiny projects the pack's own tests run against |
 
 ### Using a pack
@@ -186,15 +184,6 @@ stacks=go@backend node-web@frontend
 - A pack name the core does not have stops the agent job at once with
   `factory: unknown stack <name>`. It is never skipped quietly.
 
-### Overriding a pack file
-
-One rule: for any file `<file>` of a pack, if the project has
-`.factory/stacks/<pack>/<file>`, that file is used instead of the core's.
-If the project's file exists but is empty, the file is switched off: no
-prompt add-on, no `before.sh`. Otherwise the core's file is used.
-The override replaces the whole file; there is no merging. Overrides come
-from `main`, like everything in `.factory/`.
-
 ### What the agent is told
 
 The prompt for the implementation, fix and review agents is built in this
@@ -206,32 +195,18 @@ text.
 
 ### before.sh: preparing the check
 
-Some checks need something running first, such as a database. A pack, or
-your project through an override, can have a `before.sh`. `factory-check`
-runs it in the project's directory for that stack right before the check. It is sourced, not
-started as a separate program, so anything it `export`s is visible to the
-check. For example, a project that tests against Postgres might put this
-in `.factory/stacks/go/before.sh`:
-
-```bash
-host=${PGHOST:-localhost}
-if ! (exec 3<>"/dev/tcp/$host/5432") 2> /dev/null; then
-  docker run -d --name test-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17-alpine
-  until docker exec test-db pg_isready -U postgres; do sleep 1; done
-fi
-./migrate.sh "postgres://postgres:postgres@$host:5432/postgres?sslmode=disable"
-export TEST_DATABASE_URL="postgres://postgres:postgres@$host:5432/postgres?sslmode=disable"
-```
-
-The script starts Postgres only if nothing answers on port 5432, so the
-same file works in CI, where the workflow's Postgres service is used.
-(`./migrate.sh` stands for however your project creates its tables.)
+Some checks need something running first, such as a database. A project
+can add `.factory/stacks/<pack>/before.sh`. `factory-check` runs it in
+that stack's directory right before each of the pack's checks. It is
+sourced, not started as a separate program, so anything it `export`s is
+visible to the check. An empty file counts as none. It is the only pack
+file a project can add; the rest of a pack comes from the core.
 
 If `before.sh` fails, the check does not run: `factory-check` prints
 `factory: before.sh failed` and the last 30 lines of its output, and
 exits non-zero. This way a missing database is reported as that, not as a
-confusing test failure. In the agent job, like every pack file, it comes from the core tag or
-the project's `main`, never from the pull request.
+confusing test failure. In the agent job it comes from the project's
+`main`, never from the pull request.
 
 ### Adding a pack
 
@@ -245,20 +220,6 @@ the project's `main`, never from the pull request.
 4. Add the pack's job to `packs` in `.github/workflows/ci.yml` and its
    `check.sh` to the shellcheck line.
 5. Release with `./release.sh vX.Y.Z`.
-
-### Upstreaming a project's override
-
-When the same override is wanted in more than one project, or you find the
-pack itself is wrong:
-
-1. Copy the project's `.factory/stacks/<pack>/<file>` into
-   `stacks/<pack>/<file>` in a clone of this repository, on a branch.
-2. Add or adjust the pack's test and fixture so the change is covered, and
-   open a pull request here.
-3. After merging, release, and bump `CORE_REF` in the project's
-   `.forgejo/workflows/factory-*.yml`.
-4. Delete the project's override file, so the project uses the pack's
-   again. Leaving it in place would keep hiding future pack changes.
 
 ## The forge: Forgejo
 

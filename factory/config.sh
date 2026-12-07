@@ -17,10 +17,6 @@ factory_config_check() {
   while IFS= read -r key; do
     case $key in
       writable_paths | stacks) ;;
-      open_limit | checks | project_rules | protected_paths | agent_artifacts | go_version | node_version | java_version | python_version)
-        echo "factory: config key $key is no longer read; remove it from $file" >&2
-        return 2
-        ;;
       *)
         echo "factory: unknown config key $key in $file" >&2
         return 2
@@ -30,7 +26,7 @@ factory_config_check() {
 }
 
 factory_config() {
-  local key=$1 default=${2-} file value
+  local key=$1 file value
   [[ $key =~ ^[a-z][a-z_]*$ ]] || {
     echo "factory: not a config key: $key" >&2
     return 2
@@ -40,9 +36,6 @@ factory_config() {
   value=""
   if [ -f "$file" ]; then
     value=$(sed -n "s/^${key}[[:space:]]*=[[:space:]]*//p" "$file" | tail -n 1 | sed 's/[[:space:]]*$//')
-  fi
-  if [ -z "$value" ]; then
-    value=$default
   fi
   printf '%s\n' "$value"
 }
@@ -65,10 +58,6 @@ factory_model() {
       return 2
       ;;
   esac
-}
-
-factory_artifacts() {
-  printf '%s\n' '**/test-results/'
 }
 
 factory_writable_paths() {
@@ -116,19 +105,23 @@ factory_stacks() {
 }
 
 factory_pack_file() {
-  local pack=$1 file=$2 project core
+  local pack=$1 file=$2 path
   [[ $pack =~ ^[a-z][a-z0-9-]{0,29}$ && $file =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || {
     echo "factory: not a pack file: $pack/$file" >&2
     return 2
   }
-  project="$(factory_project_dir)/stacks/$pack/$file"
-  core="$(factory_core_dir)/stacks/$pack/$file"
-  if [ -f "$project" ]; then
-    [ -s "$project" ] && printf '%s\n' "$project"
-  elif [ -f "$core" ]; then
-    printf '%s\n' "$core"
-  fi
-  return 0
+  path="$(factory_core_dir)/stacks/$pack/$file"
+  [ ! -f "$path" ] || printf '%s\n' "$path"
+}
+
+factory_before_file() {
+  local pack=$1 path
+  [[ $pack =~ ^[a-z][a-z0-9-]{0,29}$ ]] || {
+    echo "factory: not a stack name: $pack" >&2
+    return 2
+  }
+  path="$(factory_project_dir)/stacks/$pack/before.sh"
+  [ ! -s "$path" ] || printf '%s\n' "$path"
 }
 
 factory_checks() {

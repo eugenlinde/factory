@@ -372,13 +372,3 @@ forge_workflow_start() {
   body=$(jq -cn --arg ref "$3" --arg key "${4%%=*}" --arg value "${4#*=}" '{ref: $ref, inputs: {($key): $value}}') || return
   _forge_call POST "/repos/$1/actions/workflows/$2/dispatches" "$body" > /dev/null
 }
-
-forge_run_first_failed_job() {
-  local run
-  run=$(_forge_call GET "/repos/$1/actions/runs/$2") || return
-  jq -r 'select(.status == "failure") | (.id | tostring) + "\t" + (.html_url // "")' <<< "$run"
-}
-
-forge_job_failed_log() {
-  return 0
-}

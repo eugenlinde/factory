@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: run-agent.sh --work DIR --out DIR --code DIR --model MODEL --prompt FILE --schema FILE --check SCRIPT [--code-label TEXT] [--max-usd N]" >&2
+  echo "usage: run-agent.sh --work DIR --out DIR --code DIR --model MODEL --prompt FILE --schema FILE --check SCRIPT [--code-label TEXT]" >&2
   exit 2
 }
 
@@ -14,7 +14,6 @@ prompt_file=""
 schema_file=""
 check=""
 code_label=""
-max_usd=5
 while [ $# -gt 0 ]; do
   case $1 in
     --work) work=${2:-}; shift 2 ;;
@@ -25,12 +24,11 @@ while [ $# -gt 0 ]; do
     --schema) schema_file=${2:-}; shift 2 ;;
     --check) check=${2:-}; shift 2 ;;
     --code-label) code_label=" ${2:-}"; shift 2 ;;
-    --max-usd) max_usd=${2:-}; shift 2 ;;
     *) usage ;;
   esac
 done
 [ -d "$work" ] && [ -d "$code" ] && [ -n "$out" ] && [[ $model =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || usage
-[ -f "$prompt_file" ] && [ -f "$schema_file" ] && [ -x "$check" ] && [[ $max_usd =~ ^[0-9]{1,3}(\.[0-9]{1,2})?$ ]] || usage
+[ -f "$prompt_file" ] && [ -f "$schema_file" ] && [ -x "$check" ] || usage
 
 schema=$(jq -c . "$schema_file")
 prompt="$(cat "$prompt_file")
@@ -71,7 +69,7 @@ for attempt in $attempts; do
     cd "$work" && env -i "${keep[@]}" claude -p "$prompt" \
       --restricted --tools "Read,Grep,Glob" --strict-mcp-config --permission-mode dontAsk \
       --no-session-persistence --output-format json --json-schema "$schema" \
-      --model "$model" --add-dir "$code" --max-budget-usd "$max_usd" < /dev/null
+      --model "$model" --add-dir "$code" --max-budget-usd 5 < /dev/null
   ) > "$result" 2> "$out/stderr-$attempt.txt" || status=$?
 
   if ! jq -es 'length == 1 and (.[0] | type == "object" and (.is_error | type == "boolean")

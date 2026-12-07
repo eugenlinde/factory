@@ -51,7 +51,7 @@ pack_check=$(factory_pack_file "$pack" check.sh) || exit 2
   exit 2
 }
 pack_check=$(absolute "$pack_check")
-before=$(factory_pack_file "$pack" before.sh) || exit 2
+before=$(factory_before_file "$pack") || exit 2
 [ -z "$before" ] || before=$(absolute "$before")
 
 target="$workspace/$dir"

@@ -357,21 +357,6 @@ expect_status 2
 expect_log_exactly ""
 end
 
-begin "a failed run gives its id and address; its log is empty"
-answer "GET /repos/o/r/actions/runs/55" '{"id":55,"status":"failure","html_url":"https://forge.test/o/r/actions/runs/4"}'
-forge forge_run_first_failed_job o/r 55
-expect_output "$(printf '55\thttps://forge.test/o/r/actions/runs/4')"
-forge forge_job_failed_log o/r 55
-expect_status 0
-expect_output ""
-end
-
-begin "a run that did not fail gives nothing"
-answer "GET /repos/o/r/actions/runs/55" '{"id":55,"status":"success","html_url":"u"}'
-forge forge_run_first_failed_job o/r 55
-expect_output ""
-end
-
 begin "labels.sh creates every label the factory sets"
 created=$(sed -nE 's/^label ([a-z0-9-]+) .*/\1/p' "$HERE/../labels.sh" | sort)
 used=$(sort "$HERE/labels.txt")

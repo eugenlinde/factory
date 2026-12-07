@@ -23,7 +23,7 @@ begin() {
   unset STUB_PR_JSON STUB_ISSUE_JSON STUB_API_FAIL_ON STUB_API_DIR STUB_PR_DIFF STUB_PR_FILES STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR REVIEW_MAX_DIFF_BYTES GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN SOME_OTHER_SECRET
   export STUB_LOG="$CASE_DIR/stub.log" STUB_CLAUDE_COUNT="$CASE_DIR/claude-count"
   export GITHUB_SERVER_URL=https://forge.test FACTORY_TOKEN=token-x
-  export REVIEW_KEEP_ENV="STUB_LOG STUB_CLAUDE_COUNT STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR"
+  export AGENT_KEEP_ENV="STUB_LOG STUB_CLAUDE_COUNT STUB_CLAUDE_OUTPUTS STUB_CLAUDE_EXIT STUB_CODE_DIR"
 }
 
 run() {
@@ -303,7 +303,7 @@ ci_status() {
 }
 
 wait_ci() {
-  run env FACTORY_WAIT_SECONDS=0 FACTORY_WAIT_TRIES=4 "$REVIEW/wait-ci.sh" --repo owner/app --head 0123456789abcdef0123456789abcdef01234567
+  run env FACTORY_WAIT_SECONDS=0 "$REVIEW/wait-ci.sh" --repo owner/app --head 0123456789abcdef0123456789abcdef01234567
 }
 
 begin "CI that passes is waited for and named green"
@@ -338,7 +338,7 @@ begin "no CI status yet is waited for, and in the end is a timeout"
 statuses "[$(ci_status "Factory review / which (pull_request_target)" pending)]"
 wait_ci
 expect_output "ci=timeout"
-if [ "$(grep -c 'commits/0123456789abcdef0123456789abcdef01234567/status' "$STUB_LOG")" -ne 4 ]; then fail "not asked four times"; fi
+if [ "$(grep -c 'commits/0123456789abcdef0123456789abcdef01234567/status' "$STUB_LOG")" -ne 50 ]; then fail "not asked fifty times"; fi
 end
 
 begin "CI still running at the end is a timeout"

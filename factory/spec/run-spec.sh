@@ -29,9 +29,9 @@ mkdir -p "$out"
 rm -f "$out/reply.json"
 prompt=$(mktemp)
 factory_prompt spec "$HERE/prompt.md" > "$prompt"
-answer=$(AGENT_KEEP_ENV="${SPEC_KEEP_ENV:-}" "$(dirname "$HERE")/run-agent.sh" --work "$work" --out "$out" --code "$code" --model "$model" \
+answer=$("$(dirname "$HERE")/run-agent.sh" --work "$work" --out "$out" --code "$code" --model "$model" \
   --prompt "$prompt" --schema "$HERE/reply-schema.json" --check "$HERE/check-reply.sh" \
-  --code-label "(main, as it is now)" --max-usd "${SPEC_MAX_USD:-5}")
+  --code-label "(main, as it is now)")
 if [ -f "$out/answer.json" ]; then
   mv "$out/answer.json" "$out/reply.json"
 fi
