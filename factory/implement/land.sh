@@ -5,7 +5,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
   echo "usage: land.sh --repo OWNER/NAME --role implement|fix --issue N --pr N --base SHA --work ok|empty|token|'' --patch FILE --dir DIR" >&2
-  echo "       --agent success|failure --turns N --seconds N --cost C --denials N" >&2
+  echo "       --agent success|failure --turns N --seconds N --cost C --denials N [--refused LIST] [--said BASE64]" >&2
   exit 2
 }
 
@@ -22,6 +22,8 @@ turns=""
 seconds=""
 cost=""
 denials=""
+refused=""
+said=""
 while [ $# -gt 0 ]; do
   case $1 in
     --repo) repo=${2:-}; shift 2 ;;
@@ -37,6 +39,8 @@ while [ $# -gt 0 ]; do
     --seconds) seconds=${2:-}; shift 2 ;;
     --cost) cost=${2:-}; shift 2 ;;
     --denials) denials=${2:-}; shift 2 ;;
+    --refused) refused=${2:-}; shift 2 ;;
+    --said) said=${2:-}; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -47,6 +51,8 @@ count='^[0-9]{1,9}$'
 case $role in implement | fix) ;; *) usage ;; esac
 case $work in ok | empty | token | '') ;; *) usage ;; esac
 case $agent in success | failure) ;; *) usage ;; esac
+[[ $refused =~ ^[A-Za-z0-9_./:,-]*$ ]] && [ "${#refused}" -le 1200 ] || refused=""
+[[ $said =~ ^[A-Za-z0-9+/=]*$ ]] && [ "${#said}" -le 8000 ] || said=""
 
 report="$HERE/report.sh"
 who=build
@@ -60,10 +66,11 @@ mkdir -p "$dir"
 model=$(factory_model "$role")
 
 nothing() {
+  local why=(--agent "$agent" --denials "$denials" --refused "$refused" --said "$said")
   if [ "$role" = fix ]; then
-    "$report" unchanged "${reporting[@]}" --agent "$agent"
+    "$report" unchanged "${reporting[@]}" "${why[@]}"
   else
-    "$report" empty "${reporting[@]}" --branch "$branch" --agent "$agent"
+    "$report" empty "${reporting[@]}" --branch "$branch" "${why[@]}"
   fi
   exit 1
 }

@@ -942,15 +942,37 @@ agent_run implement
 expect_status 0
 expect_output "outcome=success"
 expect_output "turns=3"
+ROOT="/$(cd "$CASE_DIR/code" && pwd -P)"
 for ARGUMENT in -p --model claude-sonnet-5-5 --tools Read,Grep,Glob,Edit,Write,Bash \
-  --allowedTools "Edit(./src/**),Write(./src/**),Edit(./docs/**),Write(./docs/**),Bash(factory-check go:test),Bash(factory-check go:build)" \
-  --disallowedTools "Read(./.git/**),Edit(./.git/**),Write(./.git/**)" --permission-mode dontAsk --max-budget-usd 10 \
+  --allowedTools "Edit($ROOT/src/**),Write($ROOT/src/**),Edit($ROOT/docs/**),Write($ROOT/docs/**),Bash(factory-check go:test),Bash(factory-check go:build)" \
+  --disallowedTools "Read($ROOT/.git/**),Edit($ROOT/.git/**),Write($ROOT/.git/**)" --permission-mode dontAsk --max-budget-usd 10 \
   --output-format stream-json --verbose; do
   if ! grep -qxF -- "claude-arg: $ARGUMENT" "$STUB_LOG"; then fail "argument missing: $ARGUMENT"; fi
 done
 if grep -qE '^claude-arg: (bypassPermissions|acceptEdits|--dangerously-skip-permissions)$' "$STUB_LOG"; then fail "the agent was given a free hand"; fi
 expect_log "claude-cwd: code"
 if ! cmp -s "$CASE_DIR/stream.jsonl" "$CASE_DIR/out/run.jsonl"; then fail "the stream was not kept"; fi
+end
+
+begin "the places the agent may write are named from the root of the disk, so a cd in the agent's shell does not move them"
+stream false
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret
+agent_run fix
+RULES=$(grep -A1 -xF -- "claude-arg: --allowedTools" "$STUB_LOG" | tail -n 1; grep -A1 -xF -- "claude-arg: --disallowedTools" "$STUB_LOG" | tail -n 1)
+case "$RULES" in *"(./"* | *"(src/"* | *"(docs/"* | *"(.git/"*) fail "a rule depends on the directory the agent is in: $RULES" ;; esac
+if [ "$(grep -oE '(Edit|Write|Read)\([^)]*\)' <<< "$RULES" | grep -vcE '^(Edit|Write|Read)\(//')" != 0 ]; then fail "a file rule does not start at the root of the disk: $RULES"; fi
+end
+
+begin "a checkout whose path could break a rule is refused"
+stream false
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret
+mkdir -p "$CASE_DIR/co de),Write(" "$CASE_DIR/code"
+printf 'Build it.\n' > "$CASE_DIR/prompt.md"
+printf '%s\n' 'writable_paths=src/' 'stacks=go@.' > "$CASE_DIR/config"
+run env FACTORY_CONFIG="$CASE_DIR/config" FACTORY_CORE="$(dirname "$(dirname "$HERE")")" AGENT_KEEP_ENV="STUB_LOG STUB_CLAUDE_OUTPUTS STUB_CLAUDE_COUNT" \
+  "$IMPLEMENT/agent.sh" --role fix --prompt "$CASE_DIR/prompt.md" --code "$CASE_DIR/co de),Write(" --out "$CASE_DIR/out"
+expect_status 2
+expect_no_log "claude-arg"
 end
 
 begin "the agent's environment holds the Claude token and no forge token"
@@ -1042,6 +1064,28 @@ expect_output "seconds=93"
 expect_output "cost=0.42"
 expect_output "denials=2"
 expect_output "tools=Bash_gotest.1,Edit.1,Read.2"
+expect_output "refused=Bash:git,Write:.github/x"
+expect_output "said=RG9uZS4="
+end
+
+begin "refused calls are named by tool and by path inside the checkout, and the agent's last words are kept"
+cat > "$CASE_DIR/refused.jsonl" <<'JSON'
+{"type":"result","is_error":false,"num_turns":21,"result":"The Edit tool was denied.\nNothing changed.","permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":"/work/code/frontend/src/lib/routes.ts","old_string":"a"}},{"tool_name":"Edit","tool_input":{"file_path":"/work/code/frontend/src/lib/routes.ts"}},{"tool_name":"Write","tool_input":{"file_path":"/work/code/docs/a b`$(id).md"}},{"tool_name":"Bash","tool_input":{"command":"cd frontend/src && ls"}},"junk",{"tool_name":"Edit","tool_input":"junk"}]}
+JSON
+run "$IMPLEMENT/run-numbers.sh" "$CASE_DIR/refused.jsonl" /work/code
+expect_status 0
+expect_output "denials=6"
+expect_output "refused=Bash:cd,Edit:,Edit:frontend/src/lib/routes.ts,Write:docs/abid.md"
+expect_output "said=$(printf 'The Edit tool was denied.\nNothing changed.' | base64 | tr -d '\n')"
+end
+
+begin "last words that hold the Claude token are dropped"
+printf '%s\n' '{"type":"result","is_error":false,"num_turns":2,"result":"the token is claude-secret","permission_denials":[]}' > "$CASE_DIR/leak.jsonl"
+export CLAUDE_CODE_OAUTH_TOKEN=claude-secret
+run "$IMPLEMENT/run-numbers.sh" "$CASE_DIR/leak.jsonl"
+expect_output "refused="
+expect_output "said="
+expect_not_in_output "$(printf 'the token is claude-secret' | base64)"
 end
 
 begin "a stream cut short before its result gives zeros but the tools seen"
@@ -1249,6 +1293,32 @@ expect_log "$(label_off 41 building)"
 expect_log "$(label_off 41 needs-fix)"
 case "$(body_of 'issue comment 7')" in *"#41"*) ;; *) fail "the issue is not pointed to the pull request" ;; esac
 case "$(body_of 'pr comment 41')" in *"Fix agent"*"committed nothing"*) ;; *) fail "the pull request is not told" ;; esac
+end
+
+begin "a fix that committed nothing names the refused calls and gives the agent's last words"
+SAID=$(printf "The Edit tool was denied, so nothing changed.\n\nAsk @owner, see <b>http://x.example</b> and \`this\`." | base64 | tr -d '\n')
+report unchanged --repo owner/repo --issue 7 --pr 41 --agent success --denials 3 \
+  --refused "Bash:cd,Edit:frontend/src/lib/routes.ts,Write:frontend/e2e/plan-start.spec.ts" --said "$SAID"
+expect_status 0
+BODY=$(body_of 'pr comment 41')
+case "$BODY" in *"committed nothing"*"Refused tool calls (3 in all): \`Bash cd\`, \`Edit frontend/src/lib/routes.ts\`, \`Write frontend/e2e/plan-start.spec.ts\`."*) ;; *) fail "the refused calls are not named: $BODY" ;; esac
+case "$BODY" in *"The agent's last words:"*"> The Edit tool was denied, so nothing changed."*"> Ask "*) ;; *) fail "the agent's last words are missing: $BODY" ;; esac
+case "$BODY" in *"@owner"* | *"<b>"* | *"http://"* | *"and \`this\`"*) fail "the agent's words were not made harmless: $BODY" ;; esac
+end
+
+begin "an implementation that wrote nothing tells the issue the same"
+SAID=$(printf 'The spec needs a new dependency.' | base64 | tr -d '\n')
+report empty --repo owner/repo --issue 7 --pr 41 --branch factory/issue-7 --agent success --denials 0 --refused "" --said "$SAID"
+expect_status 0
+case "$(body_of 'issue comment 7')" in *"no change was written"*"> The spec needs a new dependency."*) ;; *) fail "the issue is not told why" ;; esac
+end
+
+begin "refused calls or last words in another shape are not posted"
+report unchanged --repo owner/repo --issue 7 --pr 41 --agent success --refused 'Edit:x; id'
+expect_status 2
+report unchanged --repo owner/repo --issue 7 --pr 41 --agent success --said 'not base64 <b>'
+expect_status 2
+expect_no_calls
 end
 
 begin "the fix agent's other reports carry its name"

@@ -349,6 +349,8 @@ jobs:
       cost: ${{ steps.agent.outputs.cost }}
       denials: ${{ steps.agent.outputs.denials }}
       tools: ${{ steps.agent.outputs.tools }}
+      refused: ${{ steps.agent.outputs.refused }}
+      said: ${{ steps.agent.outputs.said }}
       work: ${{ steps.patch.outputs.result }}
     steps:
       - name: The factory's scripts, the project's settings and the task, from the gate
@@ -399,6 +401,7 @@ jobs:
           PATH="$GITHUB_WORKSPACE/hand/bin:$PATH"
           answer=$(hand/core/factory/implement/agent.sh --role fix --prompt hand/prompt.md --code code --out run)
           printf '%s\n' "$answer" | grep -E '^(outcome|turns|seconds|cost|denials|tools)=[A-Za-z0-9_.,]*$' | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "$answer" | grep -E '^(refused=[A-Za-z0-9_./:,-]*|said=[A-Za-z0-9+/=]*)$' >> "$GITHUB_OUTPUT" || true
 
       - name: The agent's work, as a diff against the commit it started from
         id: patch
@@ -438,6 +441,8 @@ jobs:
       COST: ${{ needs.fix.outputs.cost }}
       DENIALS: ${{ needs.fix.outputs.denials }}
       TOOLS: ${{ needs.fix.outputs.tools }}
+      REFUSED: ${{ needs.fix.outputs.refused }}
+      SAID: ${{ needs.fix.outputs.said }}
     steps:
       - name: The factory's core, at the pinned version
         run: |
@@ -465,4 +470,5 @@ jobs:
           echo "role=$ROLE agent=$agent work=${WORK:-none} tools=${TOOLS:-none}"
           core/factory/implement/land.sh --repo "$REPO" --role "$ROLE" --issue "$NUMBER" --pr "$PR" --base "$BASE" \
             --work "$WORK" --patch work/work.patch --dir landing \
-            --agent "$agent" --turns "$TURNS" --seconds "$SECONDS_USED" --cost "$COST" --denials "$DENIALS"
+            --agent "$agent" --turns "$TURNS" --seconds "$SECONDS_USED" --cost "$COST" --denials "$DENIALS" \
+            --refused "$REFUSED" --said "$SAID"

@@ -369,6 +369,26 @@ case "$(comment_on 41)" in *"committed nothing"*) ;; *) fail "the pull request i
 expect_nothing_pushed
 end
 
+begin "no work from the fix agent tells the pull request which calls were refused and what the agent said"
+land_ready
+OUTPUT=$(cd "$CASE_DIR" && PATH="$HERE/stubs:$PATH" "$LAND" --repo owner/repo --role fix --issue 7 --pr 41 --base "$BASE" \
+  --work empty --patch "$CASE_DIR/work.patch" --dir "$CASE_DIR/landing" \
+  --agent success --turns 21 --seconds 31 --cost 0.22 --denials 3 \
+  --refused "Edit:frontend/src/lib/routes.ts,Write:frontend/e2e/plan-start.spec.ts" --said "$(printf 'The Edit tool was denied.' | base64)" 2>&1)
+STATUS=$?
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0"; fi
+case "$(comment_on 41)" in *"committed nothing"*"Refused tool calls (3 in all): \`Edit frontend/src/lib/routes.ts\`, \`Write frontend/e2e/plan-start.spec.ts\`."*"> The Edit tool was denied."*) ;; *) fail "the pull request is not told why: $(comment_on 41)" ;; esac
+end
+
+begin "refused calls and last words in another shape are left out, the report still goes out"
+land_ready
+OUTPUT=$(cd "$CASE_DIR" && PATH="$HERE/stubs:$PATH" "$LAND" --repo owner/repo --role fix --issue 7 --pr 41 --base "$BASE" \
+  --work empty --patch "$CASE_DIR/work.patch" --dir "$CASE_DIR/landing" \
+  --agent success --turns 21 --seconds 31 --cost 0.22 --denials 3 --refused 'Edit:x; id' --said '<b>' 2>&1)
+case "$(comment_on 41)" in *"committed nothing"*"3 tool calls were refused"*) ;; *) fail "the pull request is not told: $(comment_on 41)" ;; esac
+case "$(comment_on 41)" in *"; id"* | *"<b>"*) fail "junk reached the comment" ;; esac
+end
+
 begin "a branch that moved is reported as moved"
 land_ready
 printf 'class A { int x; }\n' > "$CASE_DIR/agent/src/A.java"

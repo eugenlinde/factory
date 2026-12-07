@@ -25,13 +25,16 @@ while [ $# -gt 0 ]; do
 done
 case $role in implement | fix) ;; *) usage ;; esac
 [ -f "$prompt" ] && [ -d "$code" ] && [ -n "$out" ] || usage
+code=$(cd "$code" && pwd -P)
+[[ $code =~ ^/[A-Za-z0-9._/-]+$ ]] || usage
+root="/$code"
 
 model=$(factory_model "$role")
 writable=$(factory_writable_paths)
 checks=$(factory_checks)
 allowed=""
 for path in $writable; do
-  allowed+="Edit(./$path**),Write(./$path**),"
+  allowed+="Edit($root/$path**),Write($root/$path**),"
 done
 for check in $checks; do
   allowed+="Bash(factory-check $check),"
@@ -40,7 +43,6 @@ allowed=${allowed%,}
 
 mkdir -p "$out"
 prompt=$(cd "$(dirname "$prompt")" && pwd)/$(basename "$prompt")
-code=$(cd "$code" && pwd)
 out=$(cd "$out" && pwd)
 rm -f "$out/run.jsonl"
 : > "$out/run.jsonl"
@@ -59,7 +61,7 @@ if [[ ! ${CLAUDE_CODE_OAUTH_TOKEN:-} =~ [[:space:][:cntrl:]] ]]; then
       --model "$model" \
       --tools "Read,Grep,Glob,Edit,Write,Bash" \
       --allowedTools "$allowed" \
-      --disallowedTools "Read(./.git/**),Edit(./.git/**),Write(./.git/**)" \
+      --disallowedTools "Read($root/.git/**),Edit($root/.git/**),Write($root/.git/**)" \
       --permission-mode dontAsk \
       --max-budget-usd 10 \
       --no-session-persistence \
@@ -79,4 +81,4 @@ if [ "$outcome" = failure ] && [ -s "$out/stderr.txt" ]; then
 fi
 
 echo "outcome=$outcome"
-"$HERE/run-numbers.sh" "$out/run.jsonl"
+"$HERE/run-numbers.sh" "$out/run.jsonl" "$code"
