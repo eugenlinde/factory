@@ -57,7 +57,8 @@ json=$(forge_issue_view "$repo" "$issue" number,state,title,body,author,labels) 
 jq -e 'type == "object" and (.state | type) == "string"' <<< "$json" > /dev/null 2>&1 || no failed
 
 [ "$(jq -r '.state' <<< "$json")" = OPEN ] || no closed
-[ "$(lower "$(jq -r '.author.login // ""' <<< "$json")")" = "$(lower "$owner")" ] || no not-owner-issue
+issue_author=$(lower "$(jq -r '.author.login // ""' <<< "$json")")
+[ "$issue_author" = "$(lower "$owner")" ] || [ "$issue_author" = "$(forge_bot_name)" ] || no not-owner-issue
 jq -e 'any(.labels[]?; .name == "approved")' <<< "$json" > /dev/null || no no-label
 
 if [ -z "$sender" ]; then

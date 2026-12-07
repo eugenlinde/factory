@@ -146,7 +146,7 @@ case $what in
   refuse)
     case $reason in
       not-owner-label) text="The label \`approved\` starts a build only when the repository owner adds it. Nothing was built." ;;
-      not-owner-issue) text='The factory builds only issues written by the repository owner. Nothing was built.' ;;
+      not-owner-issue) text="The factory builds only issues written by the repository owner or its own bot. Nothing was built." ;;
       closed) text='This issue is closed. Nothing was built.' ;;
       no-label) text="This issue does not carry the label \`approved\`. Nothing was built." ;;
       empty-spec) text='This issue has no title to build from. Nothing was built.' ;;

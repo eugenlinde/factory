@@ -61,14 +61,17 @@ rm -rf "$out/work"
 rm -f "$out/original.md"
 mkdir -p "$out/work/inputs"
 
-[ "$(lower "$sender")" = "$(lower "$owner")" ] || no not-owner
+if [ "$(lower "$sender")" != "$(lower "$owner")" ]; then
+  [ "$event" = opened ] && [ "$(lower "$sender")" = "$(forge_bot_name)" ] || no not-owner
+fi
 
 json=$(forge_issue_view "$repo" "$issue" number,url,state,title,body,author,labels,comments) || no unreadable
 jq -e 'type == "object" and (.state | type) == "string"' <<< "$json" > /dev/null 2>&1 || no unreadable
 jq -e '(.url // "") | test("/issues/[0-9]+$")' <<< "$json" > /dev/null || no pull-request
 
 [ "$(jq -r '.state' <<< "$json")" = OPEN ] || no closed
-[ "$(lower "$(jq -r '.author.login // ""' <<< "$json")")" = "$(lower "$owner")" ] || no not-owner-issue
+issue_author=$(lower "$(jq -r '.author.login // ""' <<< "$json")")
+[ "$issue_author" = "$(lower "$owner")" ] || [ "$issue_author" = "$(forge_bot_name)" ] || no not-owner-issue
 
 has_label() { jq -e --arg name "$1" 'any(.labels[]?; .name == $name)' <<< "$json" > /dev/null; }
 for label in approved building needs-human; do

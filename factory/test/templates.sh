@@ -65,6 +65,11 @@ owner_only() {
   as_json "$TEMPLATES/$1.yml" | jq -r --arg job "$2" '.jobs[$job].if | contains("github.event.sender.login == github.repository_owner")'
 }
 check "the spec agent starts only on the owner's events" true "$(owner_only factory-spec collect)"
+bot_opens() {
+  as_json "$TEMPLATES/$1.yml" | jq -r --arg job "$2" '.jobs[$job].if | contains("(github.event_name == '"'"'issues'"'"' && github.event.sender.login == '"'"'factory'"'"')")'
+}
+check "the spec agent also starts on an issue the factory bot opened" true "$(bot_opens factory-spec collect)"
+check "the factory bot cannot start a build" false "$(bot_opens factory-implement prepare)"
 check "a build starts only on the owner's label, or by hand" true "$(owner_only factory-implement prepare)"
 
 skips_start=$(as_json "$TEMPLATES/factory-review.yml" | jq -r '.jobs.which.if | contains("!(github.event.action == '"'"'opened'"'"' && startsWith(github.head_ref, '"'"'factory/'"'"'))")')

@@ -287,10 +287,10 @@ expect_output "reason=not-owner-issue"
 if [ -e "$CASE_DIR/out/prompt.md" ]; then fail "a prompt was written"; fi
 end
 
-begin "an issue the factory bot wrote is not built"
+begin "an issue the factory bot wrote is built once the owner approves it"
 issue OPEN factory
 check_issue
-expect_output "reason=not-owner-issue"
+expect_output "build=yes"
 end
 
 begin "a closed issue is not built"
@@ -1459,6 +1459,20 @@ findings_file() {
 fix_prompt() {
   run "$FIX/prompt.sh" --repo owner/repo --issue 7 --out "$CASE_DIR/out" "$@"
 }
+
+begin "an issue the factory bot wrote becomes the fix agent's prompt"
+issue OPEN factory
+findings_file '{"reviewed":true,"summary":"s","findings":[{"severity":"major","rule":"no-test","file":"src/main/java/A.java","line":12,"what":"No test.","why":"None."}]}'
+fix_prompt --findings "$CASE_DIR/answer.json"
+expect_output "ready=yes"
+end
+
+begin "an issue written by someone else is not the fix agent's prompt"
+issue OPEN stranger
+findings_file '{"reviewed":true,"summary":"s","findings":[{"severity":"major","rule":"no-test","file":"src/main/java/A.java","line":12,"what":"No test.","why":"None."}]}'
+fix_prompt --findings "$CASE_DIR/answer.json"
+expect_output "reason=not-owner-issue"
+end
 
 begin "review findings become the fix agent's prompt, after the spec"
 issue OPEN owner factory
