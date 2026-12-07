@@ -22,7 +22,7 @@ jobs:
     if: >-
       ${{
         vars.FACTORY_ENABLED == 'true'
-        && github.event.sender.login == github.repository_owner
+        && (github.event.sender.login == github.repository_owner || (github.event_name == 'issues' && github.event.sender.login == 'factory'))
         && (
           github.event_name == 'workflow_dispatch'
           || github.event_name == 'issues'

@@ -41,6 +41,11 @@ merge, fix rounds, estimated cost).
   Issue text is untrusted input to a model; this rule decides who may
   supply it. Comments and labels the factory's bot makes start workflows
   on Forgejo too, which is why every trigger names who may send it.
+  One exception: an issue the bot opens (for example a production error a
+  project reports with the bot's token) gets a spec like the owner's. The
+  bot's comments start nothing, and only the owner's `approved` label
+  builds it. Text such an issue carries is untrusted too: whoever can make
+  the project report an error writes part of it.
 - **Reviews run only on pull requests from the repository itself**, never
   from forks, and only for the owner's or the bot's (`factory`) pull
   requests.

@@ -56,7 +56,8 @@ lower() {
 
 json=$(forge_issue_view "$repo" "$issue" number,title,body,author) || no issue-unreadable
 jq -e 'type == "object"' <<< "$json" > /dev/null 2>&1 || no issue-unreadable
-[ "$(lower "$(jq -r '.author.login // ""' <<< "$json")")" = "$(lower "$owner")" ] || no not-owner-issue
+issue_author=$(lower "$(jq -r '.author.login // ""' <<< "$json")")
+[ "$issue_author" = "$(lower "$owner")" ] || [ "$issue_author" = "$(forge_bot_name)" ] || no not-owner-issue
 
 problem=$(mktemp)
 if [ -n "$findings" ]; then

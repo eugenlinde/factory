@@ -325,6 +325,38 @@ expect_output "reason=not-owner"
 expect_no_log "GET /repos/ownerone/app/issues/60"
 end
 
+begin "an issue the factory bot opened is collected"
+export STUB_ISSUE_JSON
+STUB_ISSUE_JSON=$(issue_json "Prod error: TypeError in the dashboard." "" factory)
+collect opened factory
+expect_output "act=yes"
+expect_output "run=1"
+end
+
+begin "a comment by the factory bot starts nothing"
+export STUB_ISSUE_JSON
+STUB_ISSUE_JSON=$(issue_json "Prod error." "needs-info" factory)
+collect comment factory
+expect_output "act=no"
+expect_output "reason=not-owner"
+expect_no_log "GET /repos/ownerone/app/issues/60"
+end
+
+begin "the factory bot cannot start a spec by hand"
+export STUB_ISSUE_JSON
+STUB_ISSUE_JSON=$(issue_json "Prod error." "" factory)
+collect dispatch factory
+expect_output "act=no"
+expect_output "reason=not-owner"
+end
+
+begin "the owner's answer on an issue the bot opened is collected"
+export STUB_ISSUE_JSON
+STUB_ISSUE_JSON=$(issue_json "Prod error." "needs-info" factory)
+collect comment
+expect_output "act=yes"
+end
+
 begin "an issue that cannot be read is not collected"
 export STUB_API_FAIL_ON="GET /repos/ownerone/app/issues/60"
 collect opened
