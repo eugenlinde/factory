@@ -12,7 +12,7 @@ on:
 
 env:
   CORE_REPO: owner/factory
-  CORE_REF: v0.3.2
+  CORE_REF: v0.3.3
   REPO: ${{ github.repository }}
 
 jobs:
