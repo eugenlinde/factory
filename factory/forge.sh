@@ -175,6 +175,17 @@ forge_issue_comment_file() {
   _forge_comment_file "$1" "$2" "$3"
 }
 
+forge_issue_create() {
+  local body created
+  body=$(jq -cn --arg title "$2" --rawfile body "$3" '{title: $title, body: $body}') || return
+  created=$(_forge_call POST "/repos/$1/issues" "$body") || return
+  jq -er '.number' <<< "$created"
+}
+
+forge_issue_close() {
+  _forge_call PATCH "/repos/$1/issues/$2" '{"state":"closed"}' > /dev/null
+}
+
 forge_issue_label() {
   _forge_labels "$@"
 }
@@ -236,6 +247,16 @@ forge_pr_label() {
 forge_pr_close() {
   forge_issue_comment "$1" "$2" "$3" || return
   _forge_call PATCH "/repos/$1/pulls/$2" '{"state":"closed"}' > /dev/null
+}
+
+forge_pr_merge() {
+  local body
+  [[ $3 =~ ^[0-9a-f]{40}$ ]] || {
+    echo "forge: a head commit id is 40 hex digits: $3" >&2
+    return 2
+  }
+  body=$(jq -cn --arg sha "$3" '{Do: "merge", head_commit_id: $sha, delete_branch_after_merge: true}') || return
+  _forge_call POST "/repos/$1/pulls/$2/merge" "$body" > /dev/null
 }
 
 forge_pr_diff() {

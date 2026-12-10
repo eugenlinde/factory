@@ -266,6 +266,24 @@ expect_log_exactly \
   "curl PATCH /repos/o/r/pulls/12 {\"state\":\"closed\"}"
 end
 
+begin "a pull request is merged at the head the caller saw"
+forge forge_pr_merge o/r 12 0123456789abcdef0123456789abcdef01234567
+expect_status 0
+expect_log_exactly "curl POST /repos/o/r/pulls/12/merge {\"Do\":\"merge\",\"head_commit_id\":\"0123456789abcdef0123456789abcdef01234567\",\"delete_branch_after_merge\":true}"
+end
+
+begin "a merge without a full commit id is refused"
+forge forge_pr_merge o/r 12 abc123
+expect_status 2
+expect_log_exactly ""
+end
+
+begin "a refused merge fails"
+export STUB_API_FAIL_ON="POST /repos/o/r/pulls/12/merge*"
+forge forge_pr_merge o/r 12 0123456789abcdef0123456789abcdef01234567
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0, expected non-zero"; fi
+end
+
 echo "issues"
 
 begin "an issue with its comments, in the shape the scripts read"
@@ -307,6 +325,28 @@ begin "labelled issues leave pull requests out"
 answer "GET /repos/o/r/issues?state=all&type=issues&labels=queued&limit=50&page=1" '[{"number":1,"pull_request":null},{"number":2,"pull_request":{"merged":false}}]'
 forge forge_issues_labelled o/r queued
 expect_output '[{"number":1}]'
+end
+
+begin "an issue is created from a file, verbatim"
+printf '%s\n%s\n' "a \"quoted\" \$HOME" 'line 2' > "$CASE_DIR/body.md"
+answer "POST /repos/o/r/issues" '{"number":41}'
+forge forge_issue_create o/r "T" "$CASE_DIR/body.md"
+expect_status 0
+expect_output 41
+expect_log_exactly "curl POST /repos/o/r/issues {\"title\":\"T\",\"body\":\"a \\\"quoted\\\" \$HOME\\nline 2\\n\"}"
+end
+
+begin "a created issue without a number fails"
+printf 'B\n' > "$CASE_DIR/body.md"
+answer "POST /repos/o/r/issues" '{}'
+forge forge_issue_create o/r "T" "$CASE_DIR/body.md"
+if [ "$STATUS" -eq 0 ]; then fail "exit status 0, expected non-zero"; fi
+end
+
+begin "an issue is closed"
+forge forge_issue_close o/r 9
+expect_status 0
+expect_log_exactly "curl PATCH /repos/o/r/issues/9 {\"state\":\"closed\"}"
 end
 
 echo "branches, commits, diffs"
