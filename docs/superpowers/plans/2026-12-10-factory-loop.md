@@ -110,11 +110,11 @@
 **Interfaces:**
 - Consumes: Tasks 1, 3; core `forge_pr_view`, `forge_pr_get`, `forge_pr_merge`, `forge_pr_close`, `forge_issue_view`.
 - Produces:
-  - `po-merge PR` → refuses unless the pull request is `OPEN` and labelled `review-passed`; merges at its `headRefOid`; reads `merge_commit_sha` from `forge_pr_get`; event `{pr, issue (first closingIssuesReferences), feature, sha}`; prints the merge commit.
+  - `po-merge PR` → refuses unless the pull request is `OPEN`, labelled `review-passed`, and its latest review comment (`**Review of \`<7 hex>\`:** No critical or major findings.`, written by the core's `factory/review/comment.sh`) names the first 7 characters of its current `headRefOid`; a head that moved after the review is refused, so only reviewed code is merged; merges at that `headRefOid`; reads `merge_commit_sha` from `forge_pr_get`; event `{pr, issue (first closingIssuesReferences), feature, sha}`; prints the merge commit.
   - `po-close PR` (reason on stdin) → closes with the reason as comment; outcome `agent-error` if any of the PR's or its issue's comments holds an agent-error marker, else `failed`.
   - `po-deployed SHA` → polls `$STATUS/deployed.json` (`{sha, ok, at, error}`) every 10 s: prints `deployed SHA` when `sha` equals SHA and `ok`; prints `build-error` with `error` and records outcome `failed` for the merge event's issue when `sha` equals SHA and not `ok`; prints `superseded by <sha>` when the deployed commit is a later merge event's; prints `pending` after 540 s. A deploy that is `ok` records outcome `merged`.
 
-- [ ] **Step 1: Write failing tests**: merge refused without `review-passed`; merge sends the head sha seen; `po-close` with an agent-error comment records `agent-error`; `po-deployed` with a status file for the sha prints `deployed`, with `ok: false` prints `build-error` and records `failed`, with a later merge's sha prints `superseded`, with no change prints `pending` (use `LOOP_POLL_SECONDS=0` and `LOOP_WAIT_LIMIT=0` to make it instant in tests).
+- [ ] **Step 1: Write failing tests**: merge refused without `review-passed`; merge refused when the last review comment names another head than the current one; merge sends the head sha seen; `po-close` with an agent-error comment records `agent-error`; `po-deployed` with a status file for the sha prints `deployed`, with `ok: false` prints `build-error` and records `failed`, with a later merge's sha prints `superseded`, with no change prints `pending` (use `LOOP_POLL_SECONDS=0` and `LOOP_WAIT_LIMIT=0` to make it instant in tests).
 - [ ] **Step 2: Run**; expected FAIL. **Step 3: Implement.** **Step 4: Run**; expected PASS.
 - [ ] **Step 5: Commit** `git commit -m "PO tools: merge, close, wait for the deploy"`.
 
