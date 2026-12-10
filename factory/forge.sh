@@ -183,6 +183,10 @@ forge_issue_create() {
 }
 
 forge_issue_close() {
+  [[ $2 =~ ^[1-9][0-9]{0,6}$ ]] || {
+    echo "forge: not an issue or pull request number: $2" >&2
+    return 2
+  }
   _forge_call PATCH "/repos/$1/issues/$2" '{"state":"closed"}' > /dev/null
 }
 
@@ -251,6 +255,10 @@ forge_pr_close() {
 
 forge_pr_merge() {
   local body
+  [[ $2 =~ ^[1-9][0-9]{0,6}$ ]] || {
+    echo "forge: not an issue or pull request number: $2" >&2
+    return 2
+  }
   [[ $3 =~ ^[0-9a-f]{40}$ ]] || {
     echo "forge: a head commit id is 40 hex digits: $3" >&2
     return 2

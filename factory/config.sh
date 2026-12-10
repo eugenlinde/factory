@@ -35,7 +35,7 @@ factory_config() {
   file=$(factory_config_file)
   value=""
   if [ -f "$file" ]; then
-    value=$(sed -n "s/^${key}[[:space:]]*=[[:space:]]*//p" "$file" | tail -n 1 | sed 's/[[:space:]]*$//')
+    value=$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$file" | tail -n 1 | sed 's/[[:space:]]*$//')
   fi
   printf '%s\n' "$value"
 }

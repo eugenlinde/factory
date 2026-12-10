@@ -278,6 +278,12 @@ expect_status 2
 expect_log_exactly ""
 end
 
+begin "a merge with a bad number is refused"
+forge forge_pr_merge o/r 9/../../x 0123456789abcdef0123456789abcdef01234567
+expect_status 2
+expect_log_exactly ""
+end
+
 begin "a refused merge fails"
 export STUB_API_FAIL_ON="POST /repos/o/r/pulls/12/merge*"
 forge forge_pr_merge o/r 12 0123456789abcdef0123456789abcdef01234567
@@ -347,6 +353,12 @@ begin "an issue is closed"
 forge forge_issue_close o/r 9
 expect_status 0
 expect_log_exactly "curl PATCH /repos/o/r/issues/9 {\"state\":\"closed\"}"
+end
+
+begin "closing an issue with a bad number is refused"
+forge forge_issue_close o/r 9/../../x
+expect_status 2
+expect_log_exactly ""
 end
 
 echo "branches, commits, diffs"
