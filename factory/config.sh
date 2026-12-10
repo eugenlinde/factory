@@ -16,7 +16,7 @@ factory_config_check() {
   [ -f "$file" ] || return 0
   while IFS= read -r key; do
     case $key in
-      writable_paths | stacks) ;;
+      writable_paths | stacks | model) ;;
       *)
         echo "factory: unknown config key $key in $file" >&2
         return 2
@@ -49,25 +49,53 @@ factory_rules_file() {
   printf '%s\n' CLAUDE.md
 }
 
+factory_model_override() {
+  local value
+  value=$(factory_config model) || return
+  [ -z "$value" ] || [[ $value =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || {
+    echo "factory: not a model id: $value" >&2
+    return 2
+  }
+  printf '%s\n' "$value"
+}
+
 factory_model() {
+  local override
   case $1 in
-    implement | fix) printf '%s\n' claude-sonnet-5-5 ;;
-    review | spec) printf '%s\n' claude-fable-5-2 ;;
+    implement | fix | review | spec) ;;
     *)
       echo "factory: no model for the role $1" >&2
       return 2
       ;;
   esac
+  override=$(factory_model_override) || return
+  if [ -n "$override" ]; then
+    printf '%s\n' "$override"
+    return 0
+  fi
+  case $1 in
+    implement | fix) printf '%s\n' claude-sonnet-5-5 ;;
+    review | spec) printf '%s\n' claude-fable-5-2 ;;
+  esac
 }
 
 factory_fallback_model() {
+  local override
   case $1 in
-    implement | fix) printf '\n' ;;
-    review | spec) printf '%s\n' claude-opus-5-5 ;;
+    implement | fix | review | spec) ;;
     *)
       echo "factory: no model for the role $1" >&2
       return 2
       ;;
+  esac
+  override=$(factory_model_override) || return
+  if [ -n "$override" ]; then
+    printf '\n'
+    return 0
+  fi
+  case $1 in
+    implement | fix) printf '\n' ;;
+    review | spec) printf '%s\n' claude-opus-5-5 ;;
   esac
 }
 

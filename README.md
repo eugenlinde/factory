@@ -95,12 +95,13 @@ merge, fix rounds, estimated cost).
    the version. Your own CI workflow must be called `CI`: the review waits
    for the statuses `CI / <job> (pull_request)`.
 4. Copy `example/.factory/` and fill it in:
-   - `config` — one `key=value` per line, two keys, `#` for a comment:
+   - `config` — one `key=value` per line, three keys, `#` for a comment:
 
      | Key | Meaning |
      |---|---|
      | `writable_paths` | folders the agents may write, each ending in `/`, separated by spaces |
      | `stacks` | stack packs the project uses, as `pack@directory`, separated by spaces (see Stack packs) |
+     | `model` | optional: one model id for every agent; no fallback then (see below) |
 
      Any other key stops the factory with an error that names it.
      Everything else is fixed: two factory pull requests open at once,
@@ -115,6 +116,10 @@ merge, fix rounds, estimated cost).
      seconds and uses none of the limit, so nothing waits or errors. The
      comment names the model that answered. The implementation and fix
      agents run on Sonnet and have no fallback.
+
+     With `model=<id>` every agent runs on that model and none falls back:
+     a run stopped by the usage limit fails, as the implementation agents'
+     runs do today.
 
    - `check.sh` — only if you have checks no pack covers. It must be
      executable. `check.sh --list` prints its check names, one per line,
