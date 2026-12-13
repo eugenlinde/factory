@@ -403,6 +403,23 @@ expect_status 0
 expect_log_exactly "curl POST /repos/o/r/actions/workflows/implement.yml/dispatches {\"ref\":\"main\",\"inputs\":{\"issue\":\"7\"}}"
 end
 
+begin "curl reads no .curlrc: -q is its first argument for a read and a write"
+mkdir -p "$CASE_DIR/spy"
+cat > "$CASE_DIR/spy/curl" <<SPY
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$CASE_DIR/first"
+exec "$HERE/stubs/curl" "\$@"
+SPY
+chmod +x "$CASE_DIR/spy/curl"
+answer "GET /repos/o/r/pulls/12" '{"number":12}'
+OUTPUT=$(PATH="$CASE_DIR/spy:$HERE/stubs:$PATH" bash -c '. "$1"; forge_issue_comment o/r 12 Hi && forge_pr_view o/r 12' forge "$FORGE" 2>&1)
+STATUS=$?
+expect_status 0
+OUTPUT=$(cat "$CASE_DIR/first" 2> /dev/null)
+expect_output "-q
+-q"
+end
+
 begin "a workflow input without = is refused"
 forge forge_workflow_start o/r implement.yml main issue
 expect_status 2

@@ -23,7 +23,7 @@ _forge_call() {
     echo "forge: FACTORY_TOKEN is not set" >&2
     return 1
   }
-  local args=(-sS --fail --max-time 60 -X "$method"
+  local args=(-q -sS --fail --max-time 60 -X "$method"
     -H "Authorization: token $FACTORY_TOKEN"
     -H "Accept: application/json")
   if [ $# -ge 3 ]; then
