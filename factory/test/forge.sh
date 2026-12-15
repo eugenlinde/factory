@@ -342,6 +342,24 @@ expect_output 41
 expect_log_exactly "curl POST /repos/o/r/issues {\"title\":\"T\",\"body\":\"a \\\"quoted\\\" \$HOME\\nline 2\\n\"}"
 end
 
+begin "an issue is created with its labels in the same call"
+printf 'B\n' > "$CASE_DIR/body.md"
+answer "GET /repos/o/r/labels?limit=50&page=1" '[{"id":4,"name":"bug"},{"id":9,"name":"needs-owner"}]'
+answer "POST /repos/o/r/issues" '{"number":42}'
+forge forge_issue_create o/r "T" "$CASE_DIR/body.md" needs-owner
+expect_status 0
+expect_output 42
+expect_log 'curl POST /repos/o/r/issues {"title":"T","body":"B\n","labels":[9]}'
+end
+
+begin "an issue with a label the repository lacks is not created"
+printf 'B\n' > "$CASE_DIR/body.md"
+answer "GET /repos/o/r/labels?limit=50&page=1" '[{"id":4,"name":"bug"}]'
+forge forge_issue_create o/r "T" "$CASE_DIR/body.md" needs-owner
+expect_status 1
+if grep -q 'curl POST' "$STUB_LOG"; then fail "the issue was created"; fi
+end
+
 begin "a created issue without a number fails"
 printf 'B\n' > "$CASE_DIR/body.md"
 answer "POST /repos/o/r/issues" '{}'

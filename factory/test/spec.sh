@@ -404,7 +404,7 @@ expect_output "reason=not-owner-issue"
 expect_no_log "claude"
 end
 
-for LABEL in approved building needs-human; do
+for LABEL in needs-owner approved building needs-human; do
   begin "an issue with $LABEL is left alone"
   export STUB_ISSUE_JSON
   STUB_ISSUE_JSON=$(issue_json "goal" "spec-ready,$LABEL")
@@ -413,6 +413,14 @@ for LABEL in approved building needs-human; do
   expect_output "reason=$LABEL"
   end
 done
+
+begin "a new issue that asks the owner something gets no spec"
+export STUB_ISSUE_JSON
+STUB_ISSUE_JSON=$(issue_json "Which key?" "needs-owner")
+collect opened
+expect_output "act=no"
+expect_output "reason=needs-owner"
+end
 
 begin "a comment on an issue the agent is not waiting on starts nothing"
 export STUB_ISSUE_JSON

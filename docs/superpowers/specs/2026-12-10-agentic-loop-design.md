@@ -85,9 +85,9 @@ after a limit or crash.
 
 | Service | What it runs | Holds |
 |---|---|---|
-| `po` | the PO: headless Claude Code (`claude -p`, Sonnet) in a resume wrapper; the QA and DevOps subagents run inside this session | Claude token, the `po` user's Forgejo token, read access to the app logs, network to `app` |
-| `deployer` | a fixed script, no agent: polls the app repository's `main`; on a new commit runs `docker compose up --build app`; writes the deployed commit to a shared status file | Docker socket, read-only Forgejo token |
-| `logwatch` | a fixed script, no agent: tails the app's log, opens an issue for a new error | the `po` user's token (not the `factory` bot's, which can write the owner's other projects) |
+| `po` | the PO: headless Claude Code (`claude -p`, Sonnet) in a resume wrapper; the QA and DevOps subagents run inside this session | Claude token, `PO_TOKEN` (below), read access to the app logs, network to `app` |
+| `deployer` | a fixed script, no agent: polls the app repository's `main`; on a new commit runs `docker compose up --build app`; writes the deployed commit to a shared status file | Docker socket, `PO_TOKEN` |
+| `logwatch` | a fixed script, no agent: tails the app's log, opens an issue for a new error | `PO_TOKEN` (not the `factory` bot's, which can write the owner's other projects) |
 | `app` | the product, built from the app repository; outbound network only to `andmed.stat.ee` and `openrouter.ai` | the OpenRouter key, from a `.env` file outside the repository that the deployer passes in |
 
 `app` publishes one port on `localhost` so the owner can open it.
@@ -98,19 +98,30 @@ after a limit or crash.
   and CI run on the server, on the runners `agent` and `host` the owner's
   other factory projects use (changed on 2026-12-15 on the owner's word;
   before, a local runner took them). The experiment's jobs queue with the
-  other projects' jobs. `logwatch` holds `po`'s token, which owns only the
-  experiment's repositories.
+  other projects' jobs.
 - The PO polls Forgejo every 30 seconds; no webhook, so the server needs no
   way in to the owner's machine.
 - The PO only delegates: a short issue (what and why), answers, a yes or no
   to the spec the factory wrote, the merge. It opens the next issue before
   QA starts on the deployed one.
-- A user `po` owns the app repository. The PO acts with `po`'s token, so the
-  factory treats it as the owner: its issues get specs, its `approved`
-  label starts builds. No change to the factory's trust model.
+- One private repository in the owner's account holds the whole experiment
+  (changed on 2026-12-15 on the owner's word; before, a user `po` owned an
+  app repository and a journal repository): the app on `main`, the PO's
+  working files (below) on the branch `journal`, and this core with the
+  loop's changes on the branch `factory-core`. The app's workflows set
+  `CORE_REPO` to the repository itself and `CORE_REF` to that branch's
+  commit, so the shared core and the projects that use it do not change.
+  Whether the changes ever go to the shared core is decided after the
+  experiment.
+- One token, `PO_TOKEN`: the owner's, limited to this one repository. The PO
+  acts as the owner, so the factory takes its issues and its `approved`
+  label. No change to the factory's trust model.
+- Because the PO and the owner share a login, the PO's tools refuse to
+  comment on, approve or close an issue labelled `needs-owner`, or to merge
+  a pull request that would close one: what is written there is the
+  owner's. The factory starts no spec for such an issue
+  (`factory/spec/collect.sh`).
 - The bot `factory` is set up as for any factory project.
-- A second repository, `po-journal`, holds the PO's working files (below),
-  pushed by the PO so the owner can read them in the web UI.
 - The app repository is seeded by hand from a template: the five factory
   workflows, a `CI` workflow, `.factory/` (config, prompts, `setup.sh`),
   `CLAUDE.md` with the code rules, a `Dockerfile` the deployer builds,
@@ -141,12 +152,12 @@ two subagents; no general network, no `git push` to the app repository).
 | `issue-comment` | comments on an issue (answering the spec agent) | ok |
 | `approve` | adds `approved` | ok |
 | `wait` | blocks until an issue or pull request changes state (spec written, question asked, pull request `review-passed`, `needs-human`, scrapped, closed), a new issue from `logwatch` appears, or the owner answers a `needs-owner` issue | the new state and a short summary |
-| `ask-owner` | opens an issue labelled `needs-owner` in `po-journal`: the feature, what is needed, what was tried | issue number |
+| `ask-owner` | opens an issue labelled `needs-owner`: the feature, what is needed, what was tried | issue number |
 | `read` | an issue, pull request, review or CI status | text |
 | `merge` / `close` | merges or closes a factory pull request | ok |
 | `deployed` | blocks until the deployer has deployed a given commit | commit, time, ok or build error |
 
-Each tool appends one line to `po-journal/events.jsonl`: tool, arguments,
+Each tool appends one line to `events.jsonl` in the journal: tool, arguments,
 start, seconds, result.
 
 Claude Code ends a shell command after at most 10 minutes. A build takes
@@ -179,7 +190,7 @@ it again as a new issue; a build by closing the pull request, removing
   no deploy. Its skill says where the logs are and how to read them.
   Returns a diagnosis the PO can turn into an issue.
 
-### The PO's memory (`po-journal`)
+### The PO's memory (the branch `journal`)
 
 - `VISION.md`: a copy of the owner's input.
 - `ROADMAP.md`: the PO's plan, its own work: features in order, each with

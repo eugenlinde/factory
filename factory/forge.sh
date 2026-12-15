@@ -176,9 +176,22 @@ forge_issue_comment_file() {
 }
 
 forge_issue_create() {
-  local body created
-  body=$(jq -cn --arg title "$2" --rawfile body "$3" '{title: $title, body: $body}') || return
-  created=$(_forge_call POST "/repos/$1/issues" "$body") || return
+  local repo=$1 title=$2 file=$3 body created ids id name labels=()
+  shift 3
+  if [ "$#" -gt 0 ]; then
+    ids=$(_forge_label_ids "$repo") || return
+  fi
+  for name in "$@"; do
+    id=$(jq -r --arg name "$name" '.[$name] // empty' <<< "$ids")
+    [ -n "$id" ] || {
+      echo "forge: no label $name in $repo" >&2
+      return 1
+    }
+    labels+=("$id")
+  done
+  body=$(printf '%s\n' ${labels[@]+"${labels[@]}"} | jq -cs --arg title "$title" --rawfile body "$file" \
+    '{title: $title, body: $body} + (if length > 0 then {labels: .} else {} end)') || return
+  created=$(_forge_call POST "/repos/$repo/issues" "$body") || return
   jq -er '.number' <<< "$created"
 }
 

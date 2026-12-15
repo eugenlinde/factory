@@ -74,7 +74,7 @@ issue_author=$(lower "$(jq -r '.author.login // ""' <<< "$json")")
 [ "$issue_author" = "$(lower "$owner")" ] || [ "$issue_author" = "$(forge_bot_name)" ] || no not-owner-issue
 
 has_label() { jq -e --arg name "$1" 'any(.labels[]?; .name == $name)' <<< "$json" > /dev/null; }
-for label in approved building needs-human; do
+for label in needs-owner approved building needs-human; do
   has_label "$label" && no "$label"
 done
 if [ "$event" = comment ] && ! has_label needs-info && ! has_label spec-ready; then
