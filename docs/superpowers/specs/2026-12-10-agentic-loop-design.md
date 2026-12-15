@@ -41,7 +41,7 @@ and later shown to others (for example published on GitHub as a demo).
 
 - An agent, or a job that runs agent-written code, with the Docker socket
   or any other root-equivalent access to the owner's machine. Fixed
-  programs (the runner daemon, the deployer) may hold it.
+  programs (the deployer) may hold it.
 - A loop that spins without end: the same feature built again and again,
   or errors from its own changes feeding new builds forever.
 - Decisions that exist only in the PO's context and are lost on compaction.
@@ -86,7 +86,6 @@ after a limit or crash.
 | Service | What it runs | Holds |
 |---|---|---|
 | `po` | the PO: headless Claude Code (`claude -p`, Sonnet) in a resume wrapper; the QA and DevOps subagents run inside this session | Claude token, the `po` user's Forgejo token, read access to the app logs, network to `app` |
-| `runner` | Forgejo Actions runner (the daemon), registered to the `po` user only, labels `loop-agent` and `loop-host`; every job runs in its own container from the factory's job image, without the Docker socket, as the factory already assumes | Docker socket (the daemon only, to start job containers), runner registration; jobs get secrets from Forgejo as today |
 | `deployer` | a fixed script, no agent: polls the app repository's `main`; on a new commit runs `docker compose up --build app`; writes the deployed commit to a shared status file | Docker socket, read-only Forgejo token |
 | `logwatch` | a fixed script, no agent: tails the app's log, opens an issue for a new error | the `po` user's token (not the `factory` bot's, which can write the owner's other projects) |
 | `app` | the product, built from the app repository; outbound network only to `andmed.stat.ee` and `openrouter.ai` | the OpenRouter key, from a `.env` file outside the repository that the deployer passes in |
@@ -95,12 +94,17 @@ after a limit or crash.
 
 ### Forgejo
 
-- The owner's existing Forgejo, next to real projects. Isolation from them:
-  the experiment's runner is registered to the `po` user and uses its own
-  labels (`loop-agent`, `loop-host`; the app template's workflow copies say
-  so), so the owner's runners never take these jobs and this runner never
-  takes theirs; `logwatch` holds `po`'s token, which owns only the
+- The owner's existing Forgejo, next to real projects. The factory's jobs
+  and CI run on the server, on the runners `agent` and `host` the owner's
+  other factory projects use (changed on 2026-12-15 on the owner's word;
+  before, a local runner took them). The experiment's jobs queue with the
+  other projects' jobs. `logwatch` holds `po`'s token, which owns only the
   experiment's repositories.
+- The PO polls Forgejo every 30 seconds; no webhook, so the server needs no
+  way in to the owner's machine.
+- The PO only delegates: a short issue (what and why), answers, a yes or no
+  to the spec the factory wrote, the merge. It opens the next issue before
+  QA starts on the deployed one.
 - A user `po` owns the app repository. The PO acts with `po`'s token, so the
   factory treats it as the owner: its issues get specs, its `approved`
   label starts builds. No change to the factory's trust model.
@@ -255,7 +259,9 @@ crash → resume once at once; the PO said done or a limit above → stop.
 
 ### STOP
 
-`docker compose stop`. Nothing else.
+`docker compose stop` stops the PO: no new issue, approval or merge. Runs
+already started on the server end by themselves; `FACTORY_ENABLED` set to
+`false` and a cancel under Actions stop those too.
 
 ### Numbers
 
@@ -288,7 +294,6 @@ showing.
 
 - The tools' exact flags and output format, and how `wait` polls.
 - The readable filter for the PO's log.
-- How the runner container is configured for `agent` and `host`.
 - The Playwright setup in the `po` container.
 - Which OpenRouter model is the cheapest that can do the job: chosen when
   the template is made, from OpenRouter's live model list (price, tool
