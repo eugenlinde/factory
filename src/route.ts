@@ -1,0 +1,102 @@
+import { createHash } from 'node:crypto';
+import { MAX_BUILD_PASSES, MAX_STAGE_TRIES } from './limits.js';
+import type { Finding, Run, Stage, StageResult } from './state.js';
+
+const FOLLOWING: Record<Stage, Stage | 'end'> = {
+  gate: 'build',
+  build: 'verify',
+  verify: 'deploy',
+  deploy: 'end',
+};
+
+export function fingerprint(findings: Finding[]): string {
+  const lines = findings.map((f) => `${f.source}|${f.rule}|${f.file}|${f.what}`);
+  const sorted = lines.sort();
+  const digest = createHash('sha256').update(sorted.join('\n')).digest('hex');
+  return digest;
+}
+
+function carried(result: StageResult): Partial<Run> {
+  const carry: Partial<Run> = {};
+  if (result.requirement !== undefined) carry.requirement = result.requirement;
+  if (result.change !== undefined) carry.change = result.change;
+  if (result.findings !== undefined) carry.findings = result.findings;
+  return carry;
+}
+
+function escaped(stage: Stage, reason: string): Run['last'] {
+  const last = { stage, outcome: 'escape' as const, reason };
+  return last;
+}
+
+function advanceBack(state: Run, stage: Stage, result: StageResult): Partial<Run> {
+  const print = fingerprint(result.findings ?? []);
+  const afterMerge: Partial<Run> = result.merged
+    ? { merges: state.merges + 1, change: null }
+    : {};
+  if (state.rounds.builds >= MAX_BUILD_PASSES) {
+    const last = escaped(stage, `limit: ${MAX_BUILD_PASSES} build passes`);
+    return { ...afterMerge, last };
+  }
+  if (state.seen.includes(print)) {
+    const last = escaped(stage, 'no progress: the same findings again');
+    return { ...afterMerge, last };
+  }
+  const rounds = { builds: state.rounds.builds + 1, tries: 0 };
+  const seen = [...state.seen, print];
+  const last = { stage, outcome: result.outcome, reason: result.reason };
+  return { ...afterMerge, rounds, seen, last };
+}
+
+function advanceAgain(state: Run, stage: Stage, result: StageResult): Partial<Run> {
+  const tries = state.rounds.tries + 1;
+  const rounds = { ...state.rounds, tries };
+  if (tries >= MAX_STAGE_TRIES) {
+    const last = escaped(stage, `${stage}: ${result.reason} (${MAX_STAGE_TRIES} tries)`);
+    return { rounds, last };
+  }
+  const last = { stage, outcome: result.outcome, reason: result.reason };
+  return { rounds, last };
+}
+
+function advanceDone(state: Run, stage: Stage, result: StageResult): Partial<Run> {
+  const builds = stage === 'gate' ? 1 : state.rounds.builds;
+  const rounds = { builds, tries: 0 };
+  const last = { stage, outcome: result.outcome, reason: result.reason };
+  const finished: Partial<Run> = stage === 'deploy' ? { status: 'done' } : {};
+  return { ...finished, rounds, last };
+}
+
+export function advance(state: Run, stage: Stage, result: StageResult): Partial<Run> {
+  const carry = carried(result);
+  const plain = { last: { stage, outcome: result.outcome, reason: result.reason } };
+  const handlers: Record<StageResult['outcome'], () => Partial<Run>> = {
+    done: () => advanceDone(state, stage, result),
+    again: () => advanceAgain(state, stage, result),
+    back: () => advanceBack(state, stage, result),
+    red: () => plain,
+    escape: () => plain,
+  };
+  const update = { ...carry, ...handlers[result.outcome]() };
+  return update;
+}
+
+export function next(state: Run): Stage | 'escape' | 'end' {
+  const last = state.last;
+  if (last === null) return 'gate';
+  if (last.outcome === 'escape' || last.outcome === 'red') return 'escape';
+  if (last.outcome === 'again') return last.stage;
+  if (last.outcome === 'back') return 'build';
+  const following = FOLLOWING[last.stage];
+  return following;
+}
+
+export function resumed(state: Run, text: string): Partial<Run> {
+  const rounds = { builds: 1, tries: 0 };
+  if (state.last?.stage === 'gate') {
+    const input = { ...state.input, notes: [...state.input.notes, text] };
+    return { rounds, seen: [], input };
+  }
+  const guidance = [...state.guidance, text];
+  return { rounds, seen: [], guidance };
+}
