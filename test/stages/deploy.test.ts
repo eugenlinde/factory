@@ -13,7 +13,8 @@ type Setup = {
   mergeable?: boolean;
   merged?: { merged: boolean; reason: string };
   head?: string;
-  shell?: ShellResult[];
+  shell?: (ShellResult | Error)[];
+  mergedMainFails?: boolean;
   health?: (url: string) => Promise<boolean>;
   deploy?: { command: string; rollback: string | null; healthUrl: string | null };
 };
@@ -32,6 +33,9 @@ function setup(over: Setup = {}) {
   const shell: RunShell = vi.fn(async (command, options) => {
     commands.push({ command, ...options });
     const reply = replies.shift() ?? ok;
+    if (reply instanceof Error) {
+      throw reply;
+    }
     return reply;
   });
   const trusted = { ...config, deploy: over.deploy ?? { command: 'make deploy', rollback: 'make rollback', healthUrl: null } };
@@ -42,6 +46,9 @@ function setup(over: Setup = {}) {
     }),
     mergedMain: vi.fn(async () => {
       calls.push('mergedMain');
+      if (over.mergedMainFails) {
+        throw new Error('disk full /secret/path');
+      }
       return '/work/main';
     }),
   });
@@ -61,7 +68,7 @@ describe('deploy', () => {
     const { deps, forge, commands } = setup();
     const result = await deploy(run({ change }), deps);
     expect(result).toEqual({ outcome: 'done', reason: 'deployed', change });
-    expect(forge.merge).toHaveBeenCalledWith(7);
+    expect(forge.merge).toHaveBeenCalledWith(7, change.sha);
     expect(commands).toEqual([{ command: 'make deploy', cwd: '/work/main', timeoutMs: DEPLOY_TIMEOUT_MS }]);
   });
 
@@ -124,7 +131,8 @@ describe('deploy', () => {
     expect(result.findings).toEqual([
       { source: 'deploy', rule: 'deploy-failed', file: null, line: null, what: 'deploy command failed', why: 'boom\nprevious version restored: yes' },
     ]);
-    expect(commands.map((entry) => entry.command)).toEqual(['make deploy', 'make rollback']);
+    const ran = commands.map((entry) => entry.command);
+    expect(ran).toEqual(['make deploy', 'make rollback']);
   });
 
   it('a timed-out command counts as failed', async () => {
@@ -142,7 +150,9 @@ describe('deploy', () => {
     expect(result.reason).toBe('health check failed');
     expect(result.merged).toBe(true);
     expect(result.findings?.[0]?.what).toBe('health check failed');
-    expect(result.findings?.[0]?.why.endsWith('previous version restored: no')).toBe(true);
+    const why = result.findings?.[0]?.why ?? '';
+    const endsNo = why.endsWith('previous version restored: no');
+    expect(endsNo).toBe(true);
     expect(health).toHaveBeenCalledWith('http://localhost:3000/health');
     const slept = sleep.mock.calls.reduce((sum, [ms]) => sum + ms, 0);
     expect(slept).toBeGreaterThanOrEqual(HEALTH_TIMEOUT_S * 1000);
@@ -193,7 +203,37 @@ describe('deploy', () => {
     const { deps } = setup({ shell: [long, ok] });
     const result = await deploy(run({ change }), deps);
     const why = result.findings?.[0]?.why ?? '';
-    expect(why.endsWith('END\nprevious version restored: yes')).toBe(true);
+    const intact = why.endsWith('END\nprevious version restored: yes');
+    expect(intact).toBe(true);
     expect(why.length).toBe(4000 + '\nprevious version restored: yes'.length);
+  });
+
+  it('a throw while checking out the merged main is back with merged true and runs no rollback', async () => {
+    const { deps, commands } = setup({ mergedMainFails: true });
+    const result = await deploy(run({ change }), deps);
+    expect(result.outcome).toBe('back');
+    expect(result.merged).toBe(true);
+    expect(result.findings?.[0]?.what).toBe('deploy could not run');
+    expect(result.findings?.[0]?.why).toBe('the merged main could not be checked out\nprevious version restored: not needed');
+    expect(commands).toEqual([]);
+  });
+
+  it('a deploy command that throws is back with merged true and runs the rollback', async () => {
+    const { deps, commands } = setup({ shell: [new Error('spawn failed /secret'), ok] });
+    const result = await deploy(run({ change }), deps);
+    expect(result.outcome).toBe('back');
+    expect(result.merged).toBe(true);
+    expect(result.findings?.[0]?.what).toBe('deploy could not run');
+    expect(result.findings?.[0]?.why).toBe('the deploy command could not be run\nprevious version restored: yes');
+    expect(commands).toHaveLength(2);
+  });
+
+  it('a rollback that throws is reported as not restored', async () => {
+    const { deps } = setup({ shell: [failed, new Error('rollback blew up')] });
+    const result = await deploy(run({ change }), deps);
+    expect(result.outcome).toBe('back');
+    expect(result.merged).toBe(true);
+    expect(result.findings?.[0]?.what).toBe('deploy command failed');
+    expect(result.findings?.[0]?.why).toBe('boom\nprevious version restored: no');
   });
 });

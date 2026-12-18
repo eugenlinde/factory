@@ -4,6 +4,7 @@ export type ShellResult = { exitCode: number; output: string; timedOut: boolean 
 export type RunShell = (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ShellResult>;
 
 const MAX_OUTPUT = 1_000_000;
+const DRAIN_GRACE_MS = 500;
 const WITHHELD = new Set(['FORGE_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']);
 
 function childEnvironment(): NodeJS.ProcessEnv {
@@ -17,6 +18,7 @@ export const runShell: RunShell = (command, options) => {
     let output = '';
     let timedOut = false;
     let settled = false;
+    let grace: NodeJS.Timeout | undefined;
     const child = spawn('sh', ['-c', command], {
       cwd: options.cwd,
       env: childEnvironment(),
@@ -29,6 +31,9 @@ export const runShell: RunShell = (command, options) => {
       }
       settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
+      child.stdout.destroy();
+      child.stderr.destroy();
       const result: ShellResult = { exitCode, output, timedOut };
       resolve(result);
     };
@@ -49,6 +54,9 @@ export const runShell: RunShell = (command, options) => {
     child.on('error', (error) => {
       output += error.message;
       finish(127);
+    });
+    child.on('exit', (code) => {
+      grace = setTimeout(() => finish(code ?? 1), DRAIN_GRACE_MS);
     });
     child.on('close', (code) => {
       finish(code ?? 1);

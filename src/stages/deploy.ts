@@ -60,17 +60,20 @@ async function restore(config: DeployConfig, cwd: string, deps: DeployDeps): Pro
   if (config.rollback === null) {
     return 'not configured';
   }
-  const result = await deps.shell(config.rollback, { cwd, timeoutMs: DEPLOY_TIMEOUT_MS });
-  const restored = result.exitCode === 0 && !result.timedOut;
-  const answer = restored ? 'yes' : 'no';
-  return answer;
+  try {
+    const result = await deps.shell(config.rollback, { cwd, timeoutMs: DEPLOY_TIMEOUT_MS });
+    const restored = result.exitCode === 0 && !result.timedOut;
+    const answer = restored ? 'yes' : 'no';
+    return answer;
+  } catch {
+    return 'no';
+  }
 }
 
-async function failedDeploy(what: string, output: string, restoredIn: { config: DeployConfig; cwd: string }, deps: DeployDeps): Promise<Finding> {
-  const restored = await restore(restoredIn.config, restoredIn.cwd, deps);
-  const why = `${output.slice(-OUTPUT_TAIL)}\nprevious version restored: ${restored}`;
+function failedAfterMerge(what: string, why: string, change: Change): StageResult {
   const finding: Finding = { source: 'deploy', rule: 'deploy-failed', file: null, line: null, what, why };
-  return finding;
+  const back: StageResult = { outcome: 'back', reason: what, change, findings: [finding], merged: true };
+  return back;
 }
 
 function commandFailed(result: ShellResult): boolean {
@@ -78,10 +81,50 @@ function commandFailed(result: ShellResult): boolean {
   return failed;
 }
 
+async function runDeploy(config: DeployConfig, cwd: string, deps: DeployDeps): Promise<{ what: string; output: string } | null> {
+  const ran = await deps.shell(config.command, { cwd, timeoutMs: DEPLOY_TIMEOUT_MS });
+  if (commandFailed(ran)) {
+    return { what: 'deploy command failed', output: ran.output };
+  }
+  if (config.healthUrl !== null && !(await waitForHealth(config.healthUrl, deps))) {
+    return { what: 'health check failed', output: ran.output };
+  }
+  return null;
+}
+
+async function deployMerged(change: Change, config: DeployConfig, deps: DeployDeps): Promise<StageResult> {
+  let cwd: string;
+  try {
+    cwd = await deps.workspace.mergedMain();
+  } catch {
+    const unprepared = failedAfterMerge(
+      'deploy could not run',
+      'the merged main could not be checked out\nprevious version restored: not needed',
+      change,
+    );
+    return unprepared;
+  }
+  let failure: { what: string; output: string } | null;
+  try {
+    failure = await runDeploy(config, cwd, deps);
+  } catch {
+    failure = { what: 'deploy could not run', output: 'the deploy command could not be run' };
+  }
+  if (failure === null) {
+    const done: StageResult = { outcome: 'done', reason: 'deployed', change };
+    return done;
+  }
+  const restored = await restore(config, cwd, deps);
+  const why = `${failure.output.slice(-OUTPUT_TAIL)}\nprevious version restored: ${restored}`;
+  const back = failedAfterMerge(failure.what, why, change);
+  return back;
+}
+
 export async function deploy(state: Run, deps: DeployDeps): Promise<StageResult> {
   const change = state.change;
   if (change === null || change.pull === null) {
-    return again('no pull request to merge', change);
+    const nothing = again('no pull request to merge', change);
+    return nothing;
   }
   const pull = change.pull;
   const config = (await deps.workspace.trustedConfig()).deploy;
@@ -95,23 +138,11 @@ export async function deploy(state: Run, deps: DeployDeps): Promise<StageResult>
     const conflict = mergeBack('conflicts with main', change, mergeFinding('conflict', 'the pull request conflicts with main'));
     return conflict;
   }
-  const merge = await deps.forge.merge(pull);
+  const merge = await deps.forge.merge(pull, change.sha);
   if (!merge.merged) {
-    return again(`merge refused: ${merge.reason}`, change);
+    const refused = again(`merge refused: ${merge.reason}`, change);
+    return refused;
   }
-  const cwd = await deps.workspace.mergedMain();
-  const ran = await deps.shell(config.command, { cwd, timeoutMs: DEPLOY_TIMEOUT_MS });
-  let what: string | null = null;
-  if (commandFailed(ran)) {
-    what = 'deploy command failed';
-  } else if (config.healthUrl !== null && !(await waitForHealth(config.healthUrl, deps))) {
-    what = 'health check failed';
-  }
-  if (what !== null) {
-    const finding = await failedDeploy(what, ran.output, { config, cwd }, deps);
-    const back: StageResult = { outcome: 'back', reason: what, change, findings: [finding], merged: true };
-    return back;
-  }
-  const done: StageResult = { outcome: 'done', reason: 'deployed', change };
-  return done;
+  const result = await deployMerged(change, config, deps);
+  return result;
 }

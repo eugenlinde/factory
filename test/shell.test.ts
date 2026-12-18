@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runShell } from '../src/shell.js';
 
@@ -34,10 +38,22 @@ describe('runShell', () => {
   });
 
   it('kills a command that runs too long, children included', async () => {
-    const started = Date.now();
-    const result = await runShell('sleep 30 & sleep 30', { cwd: process.cwd(), timeoutMs: 200 });
+    const marker = join(mkdtempSync(join(tmpdir(), 'shell-')), 'marker');
+    const command = `(sleep 1; touch ${marker}) & sleep 30`;
+    const result = await runShell(command, { cwd: process.cwd(), timeoutMs: 200 });
     expect(result.timedOut).toBe(true);
-    expect(Date.now() - started).toBeLessThan(5_000);
+    await new Promise((done) => setTimeout(done, 1500));
+    const survived = existsSync(marker);
+    expect(survived).toBe(false);
+  });
+
+  it('a command that exits 0 and leaves a background process holding the pipe still resolves', async () => {
+    const started = Date.now();
+    const result = await runShell('(sleep 31) & echo started; exit 0', options);
+    const elapsed = Date.now() - started;
+    spawnSync('pkill', ['-f', 'sleep 31']);
+    expect(result).toEqual({ exitCode: 0, output: 'started\n', timedOut: false });
+    expect(elapsed).toBeLessThan(2000);
   });
 
   it("child does not see FORGE_TOKEN, the Claude token or the API key", async () => {

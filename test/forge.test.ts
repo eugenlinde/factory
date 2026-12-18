@@ -252,30 +252,38 @@ describe('headSha', () => {
 });
 
 describe('merge', () => {
+  const SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+
+  it('refuses a sha that is not 40 hex characters', async () => {
+    const attempt = forge().merge(9, 'main; rm');
+    await expect(attempt).rejects.toThrow('Invalid commit sha');
+    expect(seen).toHaveLength(0);
+  });
+
   it('merges and deletes the branch', async () => {
     answers[`POST ${API}/pulls/9/merge`] = { status: 200 };
-    const outcome = await forge().merge(9);
+    const outcome = await forge().merge(9, SHA);
     expect(outcome).toEqual({ merged: true, reason: '' });
     const sent = JSON.parse(seen[0]?.body ?? '');
-    expect(sent).toEqual({ Do: 'merge', delete_branch_after_merge: true });
+    expect(sent).toEqual({ Do: 'merge', delete_branch_after_merge: true, head_commit_id: SHA });
   });
 
   it('a 405 on merge is merged false', async () => {
     answers[`POST ${API}/pulls/9/merge`] = { status: 405, body: { message: 'not allowed' } };
-    const result = await forge().merge(9);
+    const result = await forge().merge(9, SHA);
     expect(result.merged).toBe(false);
     expect(result.reason).toContain('405');
   });
 
   it('a 409 on merge is merged false', async () => {
     answers[`POST ${API}/pulls/9/merge`] = { status: 409 };
-    const result = await forge().merge(9);
+    const result = await forge().merge(9, SHA);
     expect(result.merged).toBe(false);
   });
 
   it('throws on other failures', async () => {
     answers[`POST ${API}/pulls/9/merge`] = { status: 500 };
-    const attempt = forge().merge(9);
+    const attempt = forge().merge(9, SHA);
     await expect(attempt).rejects.toThrow('500');
   });
 });

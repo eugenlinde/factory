@@ -7,7 +7,7 @@ export type Forge = {
   setPullBody(pull: number, body: string): Promise<void>;
   ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: string[] }>;
   mergeable(pull: number): Promise<boolean>;
-  merge(pull: number): Promise<{ merged: boolean; reason: string }>;
+  merge(pull: number, sha: string): Promise<{ merged: boolean; reason: string }>;
   headSha(pull: number): Promise<string>;
 };
 
@@ -189,10 +189,11 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
     return can;
   }
 
-  async function merge(pull: number): Promise<{ merged: boolean; reason: string }> {
+  async function merge(pull: number, sha: string): Promise<{ merged: boolean; reason: string }> {
     checkPull(pull);
+    checkSha(sha);
     const path = `/pulls/${pull}/merge`;
-    const reply = await request('POST', path, { Do: 'merge', delete_branch_after_merge: true });
+    const reply = await request('POST', path, { Do: 'merge', delete_branch_after_merge: true, head_commit_id: sha });
     if (reply.status === 405 || reply.status === 409) {
       const refused = { merged: false, reason: `Merge refused with HTTP ${reply.status}` };
       return refused;
