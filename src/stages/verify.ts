@@ -120,7 +120,8 @@ async function review(requirement: Requirement, deps: VerifyDeps): Promise<Revie
     readOnly: true,
   });
   if (!reply.ok) {
-    return { ok: false, reason: reply.reason };
+    const failed: ReviewOutcome = { ok: false, reason: reply.reason };
+    return failed;
   }
   const findings = reply.value.findings.map((item): Finding => ({
     source: 'review',
@@ -130,7 +131,8 @@ async function review(requirement: Requirement, deps: VerifyDeps): Promise<Revie
     what: item.what,
     why: item.why,
   }));
-  return { ok: true, reviewed: reply.value.reviewed, summary: reply.value.summary, findings };
+  const outcome: ReviewOutcome = { ok: true, reviewed: reply.value.reviewed, summary: reply.value.summary, findings };
+  return outcome;
 }
 
 function ciWhy(failure: CiFailure): string {
@@ -151,10 +153,12 @@ export async function verify(state: Run, deps: VerifyDeps): Promise<StageResult>
   const requirement = state.requirement;
   const change = state.change;
   if (change === null) {
-    return again('no change', null);
+    const noChange = again('no change', null);
+    return noChange;
   }
   if (requirement === null) {
-    return again('no requirement', change);
+    const noRequirement = again('no requirement', change);
+    return noRequirement;
   }
   const pull = await deps.forge.openPull({
     branch: change.branch,
@@ -163,7 +167,8 @@ export async function verify(state: Run, deps: VerifyDeps): Promise<StageResult>
   });
   const kept = { ...change, pull };
   const config = await deps.workspace.trustedConfig();
-  const settled = await Promise.allSettled([waitForCi(change.sha, config.requiredChecks, deps), review(requirement, deps)]);
+  const waits = [waitForCi(change.sha, config.requiredChecks, deps), review(requirement, deps)] as const;
+  const settled = await Promise.allSettled(waits);
   const [ciSettled, reviewSettled] = settled;
   if (ciSettled.status === 'rejected') {
     throw ciSettled.reason;
@@ -174,13 +179,16 @@ export async function verify(state: Run, deps: VerifyDeps): Promise<StageResult>
   const ci = ciSettled.value;
   const outcome = reviewSettled.value;
   if (ci.timedOut) {
-    return again('CI timed out', kept);
+    const slow = again('CI timed out', kept);
+    return slow;
   }
   if (!outcome.ok) {
-    return again(`review did not complete: ${outcome.reason}`, kept);
+    const incomplete = again(`review did not complete: ${outcome.reason}`, kept);
+    return incomplete;
   }
   if (!outcome.reviewed) {
-    return again('review was not carried out', kept);
+    const unreviewed = again('review was not carried out', kept);
+    return unreviewed;
   }
   const findings = [...ciFindings(ci.failed), ...outcome.findings];
   if (findings.length > 0) {

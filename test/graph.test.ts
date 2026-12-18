@@ -45,7 +45,8 @@ function fakes(script: Script) {
     verify: step('verify'),
     deploy: step('deploy'),
   };
-  return { stages, calls, seen };
+  const fake = { stages, calls, seen };
+  return fake;
 }
 
 const start = (threadId: string) => ({

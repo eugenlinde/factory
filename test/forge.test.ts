@@ -275,11 +275,13 @@ describe('pull', () => {
 
   it('rejects a sha that is not 40 hex characters', async () => {
     answers[`GET ${API}/pulls/9`] = { status: 200, body: { head: { sha: 'nope' } } };
-    await expect(forge().pull(9)).rejects.toThrow('Unexpected forge response');
+    const attempt = forge().pull(9);
+    await expect(attempt).rejects.toThrow('Unexpected forge response');
   });
 
   it('rejects an invalid pull number', async () => {
-    await expect(forge().pull(0)).rejects.toThrow('Invalid pull number');
+    const attempt = forge().pull(0);
+    await expect(attempt).rejects.toThrow('Invalid pull number');
   });
 });
 

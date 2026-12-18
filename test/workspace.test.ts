@@ -460,7 +460,8 @@ describe('the recorded base', () => {
     expect(parent).toBe(base);
     const touched = git(remoteDir, 'diff', '--name-only', parent, sha).trim().split('\n');
     expect(touched).toEqual(['src/a.txt']);
-    expect(git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim()).toBe(sha);
+    const pushed = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
+    expect(pushed).toBe(sha);
   });
 });
 

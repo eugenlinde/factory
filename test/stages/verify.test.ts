@@ -35,7 +35,8 @@ function fakeForge(states: { state: CiState; failed?: CiFailure[] }[]) {
     ciState: vi.fn(async () => {
       const next = states[Math.min(index, states.length - 1)] ?? { state: 'success' as CiState };
       index += 1;
-      return { state: next.state, failed: next.failed ?? [] };
+      const answer = { state: next.state, failed: next.failed ?? [] };
+      return answer;
     }),
     mergeable: vi.fn(async () => true),
     merge: vi.fn(async () => ({ merged: true, reason: '' })),
@@ -54,7 +55,8 @@ function setup(over: { ci?: { state: CiState; failed?: CiFailure[] }[]; reply?: 
     clock += ms;
   });
   const deps = { forge, agent, workspace, changed: async () => ['src/goal.ts', 'test/goal.test.ts'], sleep, now: () => clock };
-  return { forge, requests, sleep, deps };
+  const fake = { forge, requests, sleep, deps };
+  return fake;
 }
 
 describe('verify', () => {
@@ -97,7 +99,8 @@ describe('verify', () => {
     const { deps } = setup({ ci: [{ state: 'failure', failed: [failure('build'), failure('lint')] }], reply: { ok: true, value: { ...clean, findings: [issue] } } });
     const result = await verify(state(), deps);
     expect(result.reason).toBe('3 finding(s)');
-    expect(result.findings?.map((item) => item.source)).toEqual(['ci', 'ci', 'review']);
+    const sources = result.findings?.map((item) => item.source);
+    expect(sources).toEqual(['ci', 'ci', 'review']);
   });
 
   it('reviewed false is again', async () => {
@@ -146,14 +149,16 @@ describe('verify', () => {
         release.ci = resolve;
       });
       order.push('ci end');
-      return { state: 'success' as CiState, failed: [] };
+      const green = { state: 'success' as CiState, failed: [] };
+      return green;
     });
     deps.agent = (async () => {
       order.push('review start');
       release.ci();
       await Promise.resolve();
       order.push('review end');
-      return { ok: true, value: clean };
+      const reviewed = { ok: true, value: clean };
+      return reviewed;
     }) as typeof deps.agent;
     await verify(state(), deps);
     expect(order.slice(0, 2)).toEqual(['ci start', 'review start']);
@@ -195,7 +200,8 @@ describe('verify', () => {
       if (polls <= 3) {
         throw new Error('forge hiccup');
       }
-      return { state: 'success' as CiState, failed: [] };
+      const green = { state: 'success' as CiState, failed: [] };
+      return green;
     });
     const result = await verify(state(), deps);
     expect(result.outcome).toBe('done');

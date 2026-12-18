@@ -41,12 +41,15 @@ function isInside(parent: string, child: string): boolean {
   return inside;
 }
 
+const NOT_PARSED = { ok: false as const };
+
 function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
   try {
     const value: unknown = JSON.parse(text);
-    return { ok: true, value };
+    const parsed = { ok: true as const, value };
+    return parsed;
   } catch {
-    return { ok: false };
+    return NOT_PARSED;
   }
 }
 

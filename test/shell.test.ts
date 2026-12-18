@@ -5,11 +5,20 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runShell } from '../src/shell.js';
 
 function stopBackground(pidFile: string): void {
-  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  if (!existsSync(pidFile)) {
+    return;
+  }
+  const text = readFileSync(pidFile, 'utf8').trim();
+  const pid = Number(text);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
   try {
     process.kill(pid);
-  } catch {
-    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+      throw error;
+    }
   }
 }
 
@@ -36,13 +45,15 @@ describe('runShell', () => {
 
   it('runs in the given directory', async () => {
     const result = await runShell('pwd', { cwd: '/', timeoutMs: 10_000 });
-    expect(result.output.trim()).toBe('/');
+    const printed = result.output.trim();
+    expect(printed).toBe('/');
   });
 
   it('keeps only the last megabyte of output', async () => {
     const result = await runShell('head -c 1500000 /dev/zero | tr "\\0" a; echo end', options);
     expect(result.output.length).toBe(1_000_000);
-    expect(result.output.endsWith('end\n')).toBe(true);
+    const endsWithEnd = result.output.endsWith('end\n');
+    expect(endsWithEnd).toBe(true);
   });
 
   it('kills a command that runs too long, children included', async () => {

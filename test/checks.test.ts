@@ -25,7 +25,8 @@ function fake(results: Record<string, ContainerResult>): { run: RunContainer; re
     const result = results[script] ?? ok;
     return result;
   };
-  return { run, requests };
+  const fake = { run, requests };
+  return fake;
 }
 
 const deps = (run: RunContainer, projectConfig: ProjectConfig = config) => ({
@@ -63,7 +64,8 @@ describe('runChecks', () => {
     expect(result.findings).toHaveLength(2);
     expect(result.findings[0]).toMatchObject({ source: 'checks', rule: 'check-failed', file: null, line: null, what: 'test' });
     expect(result.findings[0]!.why).toHaveLength(4000);
-    expect(result.findings[0]!.why.endsWith('boom')).toBe(true);
+    const endsWithStderr = result.findings[0]!.why.endsWith('boom');
+    expect(endsWithStderr).toBe(true);
     expect(result.findings[1]!.what).toBe('lint');
     expect(result.findings[1]!.why).toBe('bad');
   });

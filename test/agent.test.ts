@@ -219,7 +219,8 @@ describe('makeRunAgent', () => {
     const runAgent = makeRunAgent({
       run: async (container) => {
         dockerArgs(container);
-        return reply();
+        const answer = reply();
+        return answer;
       },
       image: 'factory-graph-agent',
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },

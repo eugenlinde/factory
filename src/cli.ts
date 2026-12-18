@@ -118,7 +118,8 @@ async function finish(result: unknown, runId: string, say: (line: string) => voi
   const pause = pauseOf(result);
   if (pause !== null) {
     say(`paused ${runId} at ${pause.stage} (${pause.outcome})`);
-    for (const line of pause.reason.split('\n')) {
+    const reasonLines = pause.reason.split('\n');
+    for (const line of reasonLines) {
       say(clip(`  ${line.trim()}`));
     }
     say(`resume with: factory-graph resume ${runId} <guidance>`);
@@ -302,7 +303,8 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
-  main(process.argv.slice(2), { print: (line) => console.log(line) }).then((code) => {
+  const argv = process.argv.slice(2);
+  main(argv, { print: (line) => console.log(line) }).then((code) => {
     process.exitCode = code;
   });
 }

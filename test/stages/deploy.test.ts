@@ -80,7 +80,8 @@ describe('deploy', () => {
     const { deps, calls, forge } = setup();
     forge.merge = vi.fn(async () => {
       calls.push('merge');
-      return { merged: true, reason: '' };
+      const merged = { merged: true, reason: '' };
+      return merged;
     });
     await deploy(run({ change }), deps);
     expect(calls).toEqual(['trustedConfig', 'merge', 'mergedMain']);
@@ -184,7 +185,8 @@ describe('deploy', () => {
     let calls = 0;
     const health = async () => {
       calls += 1;
-      return calls >= 3;
+      const green = calls >= 3;
+      return green;
     };
     const { deps, sleep } = setup({ deploy: withUrl, health });
     const result = await deploy(run({ change }), deps);
