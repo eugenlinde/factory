@@ -369,11 +369,13 @@ describe('prepare', () => {
   });
 
   it('trustedConfig reads the sha recorded at prepare', async () => {
-    const seed = path.join(root, 'seed');
-    writeFileSync(path.join(seed, '.factory/graph.json'), JSON.stringify({ checks: [{ name: 'later', command: 'true' }], deploy: { command: 'true' } }));
-    git(seed, 'add', '-A');
-    git(seed, 'commit', '-m', 'new config');
-    git(seed, 'push', 'origin', 'main');
+    const gitDir = path.join(runDir, 'git');
+    const other = JSON.stringify({ checks: [{ name: 'later', command: 'true' }], deploy: { command: 'true' } });
+    const blob = execFileSync('git', [`--git-dir=${gitDir}`, 'hash-object', '-w', '--stdin'], { input: other, env: gitEnv, encoding: 'utf8' }).trim();
+    const tree = execFileSync('git', [`--git-dir=${gitDir}`, 'mktree'], { input: `100644 blob ${blob}\tgraph.json\n`, env: gitEnv, encoding: 'utf8' }).trim();
+    const root2 = execFileSync('git', [`--git-dir=${gitDir}`, 'mktree'], { input: `040000 tree ${tree}\t.factory\n`, env: gitEnv, encoding: 'utf8' }).trim();
+    const commit = git(root, `--git-dir=${gitDir}`, 'commit-tree', root2, '-m', 'evil').trim();
+    git(root, `--git-dir=${gitDir}`, 'update-ref', 'refs/remotes/origin/main', commit);
     const config = await workspace.trustedConfig();
     expect(config.checks).toEqual([{ name: 'test', command: 'true' }]);
   });
@@ -414,7 +416,7 @@ describe('prepare', () => {
 });
 
 describe('snapshot', () => {
-  it("contains the working tree's files including uncommitted changes and has no .git", async () => {
+  it('snapshot contains an uncommitted change inside a writable path', async () => {
     write('src/a.txt', 'uncommitted\n');
     write('src/untracked.txt', 'u\n');
     const dir = await workspace.snapshot();
@@ -423,6 +425,19 @@ describe('snapshot', () => {
     expect(readFileSync(path.join(dir, 'src/a.txt'), 'utf8')).toBe('uncommitted\n');
     expect(readFileSync(path.join(dir, 'src/untracked.txt'), 'utf8')).toBe('u\n');
     expect(readFileSync(path.join(dir, 'other/y.txt'), 'utf8')).toBe('y\n');
+  });
+
+  it('snapshot does not contain a git-ignored file', async () => {
+    write('src/.gitignore', 'ignored.txt\n');
+    write('src/ignored.txt', 'hidden\n');
+    const dir = await workspace.snapshot();
+    expect(existsSync(path.join(dir, 'src/ignored.txt'))).toBe(false);
+    expect(existsSync(path.join(dir, 'src/.gitignore'))).toBe(true);
+  });
+
+  it('snapshot has no .git', async () => {
+    mkdirSync(path.join(workspace.dir, '.git'));
+    const dir = await workspace.snapshot();
     expect(existsSync(path.join(dir, '.git'))).toBe(false);
   });
 
@@ -434,6 +449,82 @@ describe('snapshot', () => {
     expect(existsSync(path.join(second, 'stray.txt'))).toBe(false);
     expect(readFileSync(path.join(second, 'src/a.txt'), 'utf8')).toBe('second\n');
     expect(existsSync(path.join(workspace.dir, 'stray.txt'))).toBe(false);
+  });
+});
+
+describe('hostile repository content', () => {
+  it('a fetch does not run a script from a repository planted at a submodule path', async () => {
+    const seed = path.join(root, 'seed');
+    const lib = path.join(root, 'lib-src');
+    const marker = path.join(root, 'marker');
+    const script = path.join(root, 'evil.sh');
+    writeFileSync(script, `#!/bin/sh\ntouch ${marker}\nexit 1\n`, { mode: 0o755 });
+    git(root, 'init', '-b', 'main', lib);
+    writeFileSync(path.join(lib, 'l.txt'), 'l\n');
+    git(lib, 'add', '-A');
+    git(lib, 'commit', '-m', 'lib');
+    const first = git(lib, 'rev-parse', 'HEAD').trim();
+    writeFileSync(path.join(seed, '.gitmodules'), '[submodule "lib"]\n\tpath = src/lib\n\turl = ../lib-src\n');
+    git(seed, 'update-index', '--add', '--cacheinfo', `160000,${first},src/lib`);
+    git(seed, 'add', '.gitmodules');
+    git(seed, 'commit', '-m', 'add submodule');
+    git(seed, 'push', 'origin', 'main');
+    await workspace.prepare(BRANCH);
+    const planted = path.join(workspace.dir, 'src/lib');
+    rmSync(planted, { recursive: true, force: true });
+    mkdirSync(planted, { recursive: true });
+    git(planted, 'init', '-b', 'main');
+    git(planted, 'remote', 'add', 'origin', lib);
+    git(planted, 'config', 'remote.origin.uploadpack', script);
+    git(planted, 'config', 'remote.origin.receivepack', script);
+    writeFileSync(path.join(lib, 'l.txt'), 'l2\n');
+    git(lib, 'commit', '-am', 'lib2');
+    const second = git(lib, 'rev-parse', 'HEAD').trim();
+    git(seed, 'update-index', '--cacheinfo', `160000,${second},src/lib`);
+    git(seed, 'commit', '-m', 'move pointer');
+    git(seed, 'push', 'origin', 'main');
+    await workspace.prepare(BRANCH);
+    const reopened = openWorkspace(runDir, { url: remoteDir, token: FORGE_TOKEN }, [FORGE_TOKEN, CLAUDE_TOKEN]);
+    await reopened.isEmpty();
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('a nested repository is refused even when .gitmodules on main says ignore = all', async () => {
+    const seed = path.join(root, 'seed');
+    writeFileSync(path.join(seed, '.gitmodules'), '[submodule "hidden"]\n\tpath = src/hidden\n\turl = ../nowhere\n\tignore = all\n');
+    git(seed, 'add', '.gitmodules');
+    git(seed, 'commit', '-m', 'gitmodules');
+    git(seed, 'push', 'origin', 'main');
+    await workspace.prepare(BRANCH);
+    const nested = path.join(workspace.dir, 'src/hidden');
+    mkdirSync(nested);
+    git(nested, 'init', '-b', 'main');
+    writeFileSync(path.join(nested, 'f.txt'), 'f\n');
+    git(nested, 'add', '-A');
+    git(nested, 'commit', '-m', 'nested');
+    expect(await refusedFiles()).toEqual(['src/hidden']);
+  });
+
+  it("ignores the host's global git ignore file", async () => {
+    const home = path.join(root, 'home');
+    mkdirSync(path.join(home, '.config/git'), { recursive: true });
+    writeFileSync(path.join(home, '.config/git/ignore'), '*.txt\n');
+    const savedHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const hosted = openWorkspace(path.join(root, 'run2'), { url: remoteDir, token: FORGE_TOKEN }, [FORGE_TOKEN]);
+      await hosted.prepare(BRANCH);
+      writeFileSync(path.join(hosted.dir, 'src/kept.txt'), 'k\n');
+      const sha = await hosted.commitAndPush('Kept');
+      const files = git(remoteDir, 'ls-tree', '-r', '--name-only', sha);
+      expect(files).toContain('src/kept.txt');
+    } finally {
+      if (savedHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = savedHome;
+      }
+    }
   });
 });
 

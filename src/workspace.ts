@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cp, lstat, mkdir, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parseProjectConfig } from './config.js';
 import type { ProjectConfig } from './config.js';
@@ -39,6 +39,15 @@ const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const URL_PATTERN = /^[^\s-]\S*$/;
 const TOKEN_PATTERN = /^\S+$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const SAFE_CONFIG = [
+  'core.hooksPath=/dev/null',
+  'core.fsmonitor=false',
+  'core.excludesFile=/dev/null',
+  'core.attributesFile=/dev/null',
+  'fetch.recurseSubmodules=false',
+  'submodule.recurse=false',
+  'diff.ignoreSubmodules=none',
+];
 const INHERITED_ENV = ['PATH', 'HOME', 'LANG'];
 const AUTHOR = { name: 'factory', email: 'factory@forgejo.invalid' };
 
@@ -152,7 +161,7 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     const { auth = false, cwd = dir, bound = true } = options;
     const header = `http.extraHeader=Authorization: token ${remote.token}`;
     const location = bound ? [`--git-dir=${gitDir}`, `--work-tree=${dir}`] : [];
-    const prefix = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+    const prefix = SAFE_CONFIG.flatMap((setting) => ['-c', setting]);
     const authPrefix = auth ? ['-c', header] : [];
     const output = await execute([...location, ...prefix, ...authPrefix, ...args], cwd);
     return output;
@@ -179,13 +188,14 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return found;
   }
 
-  async function recordRemoteState(name: string): Promise<void> {
+  async function recordRemoteState(name: string): Promise<string> {
     const main = await remoteSha('refs/remotes/origin/main');
     if (main === null) {
       throw new Error('Remote has no main branch');
     }
     base = main;
     expected = await remoteSha(`refs/remotes/origin/${name}`);
+    return main;
   }
 
   async function currentBranch(): Promise<string> {
@@ -203,11 +213,11 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
 
   async function baseSha(): Promise<string> {
     const name = await currentBranch();
-    if (base === null) {
-      await text(['fetch', '--prune', 'origin'], { auth: true });
-      await recordRemoteState(name);
+    if (base !== null) {
+      return base;
     }
-    const sha = base as unknown as string;
+    await text(['fetch', '--prune', '--no-recurse-submodules', 'origin'], { auth: true });
+    const sha = await recordRemoteState(name);
     return sha;
   }
 
@@ -218,15 +228,14 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     await mkdir(runDir, { recursive: true });
     const cloned = await isCloned();
     if (cloned) {
-      await text(['fetch', '--prune', 'origin'], { auth: true });
+      await text(['fetch', '--prune', '--no-recurse-submodules', 'origin'], { auth: true });
     } else {
       await rm(dir, { recursive: true, force: true });
       await rm(gitDir, { recursive: true, force: true });
       await text(['clone', '-q', `--separate-git-dir=${gitDir}`, '--', remote.url, dir], { auth: true, cwd: runDir, bound: false });
     }
     await rm(path.join(dir, '.git'), { recursive: true, force: true });
-    await recordRemoteState(name);
-    const start = base as unknown as string;
+    const start = await recordRemoteState(name);
     await text(['checkout', '-q', '-f', '-B', name, start]);
     await text(['reset', '-q', '--hard', start]);
     await text(['clean', '-q', '-f', '-f', '-d', '-x']);
@@ -244,7 +253,7 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     const sha = await baseSha();
     await text(['reset', '-q', sha]);
     await text(['add', '-A']);
-    const raw = await text(['diff', '--cached', '--raw', '-z', '-M', '--no-abbrev', sha]);
+    const raw = await text(['diff', '--cached', '--raw', '-z', '-M', '--no-abbrev', '--ignore-submodules=none', sha]);
     const entries = parseRaw(raw);
     return entries;
   }
@@ -330,7 +339,7 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   async function isEmpty(): Promise<boolean> {
     const sha = await baseSha();
     await text(['reset', '-q', sha]);
-    const status = await text(['status', '--porcelain', '--untracked-files=all']);
+    const status = await text(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=dirty']);
     const empty = status.trim().length === 0;
     return empty;
   }
@@ -360,9 +369,12 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   }
 
   async function snapshot(): Promise<string> {
+    const sha = await baseSha();
+    await text(['reset', '-q', sha]);
+    await text(['add', '-A']);
     await rm(snapshotDir, { recursive: true, force: true });
-    const withoutGit = (source: string): boolean => path.basename(source) !== '.git';
-    await cp(dir, snapshotDir, { recursive: true, verbatimSymlinks: true, filter: withoutGit });
+    await mkdir(snapshotDir, { recursive: true });
+    await text(['checkout-index', '-a', '-f', `--prefix=${snapshotDir}/`]);
     return snapshotDir;
   }
 
