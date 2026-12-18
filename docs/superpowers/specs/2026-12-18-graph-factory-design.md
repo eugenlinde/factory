@@ -148,11 +148,20 @@ Labels, the issue as input, the queue and the per-step workflows go away.
 - Each run works on its own clean copy of the repository in its own container.
 - The reviewer does not share a context with the builder.
 
+## Decided for the prototype
+
+By the owner, on 2026-12-18:
+
+- **The engine is LangGraph.js, in TypeScript.**
+- **A new repository**, apart from this one. This repository's rules (bash only, shellcheck) do not fit the new code.
+- **The whole loop in the first version**: gate, build, verify, deploy and the edges back, ending in a merged and deployed change.
+
+What follows from the last one: the current factory's rule "No merge, no deploy" ends here. The graph merges and deploys, so the token boundary and the branch protection carry the weight that the owner's own merge carried before.
+
 ## Open decisions
 
 Proposed in the conversation, not confirmed by the owner:
 
-- **The engine.** LangGraph or plain code around the Agent SDK. The owner is still looking into LangGraph.
 - **How the owner's input comes in.** Proposed: an MCP server with three tools (submit, status, answer a question), so that Claude Desktop is the interface.
 - **Where the work items live.** Proposed: a table in the same database as the checkpoints.
 - **Where the factory's reach is written down.** Proposed: a file in the project that lists what is in (code, tests, migrations) and what is out, read by the gate.
@@ -190,3 +199,21 @@ Limits of the measurement:
 - The approver was mostly the loop's product-owner agent, not a person. The waiting is its work (reading the spec, trying the change), not a human's delay.
 - Setup time inside a job (checkout, fetching the core) was not read from the logs. A skipped job takes about 1 s and the whole gate job 5 s, so it is probably a few seconds per job.
 - Two merged pull requests were left out: no `review-passed` label, or no link to an issue.
+
+## Measured: the prototype's trial
+
+Four real runs of the prototype (`factory-graph`) on 2026-12-18 against a throwaway repository on the forge: a small Node app with no dependencies, one required CI check, deploy by `docker compose up -d --build` on the machine that ran the factory. Seconds from `submit`, one run each.
+
+| Run | Gate | Build | Verify | Deploy | Total | Result |
+|---|---|---|---|---|---|---|
+| A new endpoint with a test | 19 | 13 | 11 | 12 | 55 | done, pull request merged, endpoint live |
+| An input out of reach (DNS, a new server) | 4 | | | | 4 | gate red with the reason, exit code 2 |
+| An endpoint with five criteria | 18 | 23 | 10 | 7 | 58 | done in the first pass |
+| A new endpoint while the deploy command was broken | 11 | 15 | 10 | 1 | 57 | deploy failed after the merge, paused |
+| The same run resumed after the command was fixed | | 6 | | 7 | 13 | done, endpoint live |
+
+- **Issue to merged and deployed in under a minute**, against a median of 11.6 minutes for the label-driven loop. The two are not the same measurement: the trial app is far smaller, there is no approver, and verify's CI is one job of a few seconds.
+- **Verify is about 10 s** with CI and the review running side by side; CI state is polled every 10 s, so that is the floor.
+- **The review loop was not exercised.** The run meant to fail its first review passed it. Verify sending a run back to build is covered only by tests.
+- **The trial found a defect the tests had not.** When a deploy fails after the merge and the code has nothing to fix, build answered "no change" until the run paused, and a resume could not reach deploy. Build now answers `done` without a change when merged work is undeployed, and the run goes straight to deploy. The resume in the table is with that fix.
+- Not tried: a second build pass, a merge conflict, a CI failure, a run with a moved `main`, a project with dependencies to install, a rollback command.
