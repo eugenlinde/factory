@@ -21,6 +21,7 @@ describe('gate', () => {
     expect(requests[0]?.tools).toEqual(['Read', 'Glob', 'Grep']);
     expect(requests[0]?.role).toBe('gate');
     expect(requests[0]?.workspaceDir).toBe('/work/repo');
+    expect(requests[0]?.readOnly).toBe(true);
   });
 
   it('questions return red with the questions as the reason', async () => {

@@ -66,7 +66,8 @@ describe('verify', () => {
     expect(body?.[1]).toContain('Read the goal code and its tests.');
     expect(requests[0]?.role).toBe('review');
     expect(requests[0]?.tools).toEqual(['Read', 'Glob', 'Grep']);
-    expect(requests[0]?.workspaceDir).toBe('/work/repo');
+    expect(requests[0]?.workspaceDir).toBe('/work/review');
+    expect(requests[0]?.readOnly).toBe(true);
   });
 
   it('a failed CI context is back with a ci finding', async () => {

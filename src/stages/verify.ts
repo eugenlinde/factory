@@ -77,6 +77,7 @@ async function waitForCi(sha: string, required: string[], deps: VerifyDeps): Pro
 
 async function review(requirement: Requirement, deps: VerifyDeps): Promise<ReviewOutcome> {
   const paths = await deps.changed();
+  const folder = await deps.workspace.reviewCopy();
   const [template, rubric] = await Promise.all([readFile(REVIEW_TEMPLATE, 'utf8'), readFile(RUBRIC, 'utf8')]);
   const prompt = fillPrompt(template, {
     requirement: fence('requirement', describeRequirement(requirement)),
@@ -87,8 +88,9 @@ async function review(requirement: Requirement, deps: VerifyDeps): Promise<Revie
     role: 'review',
     prompt,
     schema: ReviewReply,
-    workspaceDir: deps.workspace.dir,
+    workspaceDir: folder,
     tools: TOOLS,
+    readOnly: true,
   });
   if (!reply.ok) {
     return { ok: false, reason: reply.reason };

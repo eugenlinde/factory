@@ -39,7 +39,7 @@ function build(result: ContainerResult) {
 }
 
 function request(prompt = 'review this'): AgentRequest<z.infer<typeof Verdict>> {
-  const value = { role: 'review' as const, prompt, schema: Verdict, workspaceDir: join(base, 'work'), tools: ['Read', 'Grep'] };
+  const value = { role: 'review' as const, prompt, schema: Verdict, workspaceDir: join(base, 'work'), tools: ['Read', 'Grep'], readOnly: true };
   return value;
 }
 
@@ -64,6 +64,14 @@ describe('makeRunAgent', () => {
     expect(command.slice(0, 5)).toEqual(['claude', '-p', '--output-format', 'json', '--json-schema']);
     expect(JSON.parse(command[5] ?? '')).toMatchObject({ type: 'object', required: ['verdict', 'notes'] });
     expect(command.slice(6)).toEqual(['--permission-mode', 'dontAsk', '--allowedTools', 'Read,Grep', '--tools', 'Read,Grep']);
+  });
+
+  it('passes the read-only flag to the container', async () => {
+    const runAgent = build(reply());
+    await runAgent(request());
+    await runAgent({ ...request(), readOnly: false });
+    const flags = seen.map((entry) => entry.request.readOnly);
+    expect(flags).toEqual([true, false]);
   });
 
   it('counts container names per call', async () => {

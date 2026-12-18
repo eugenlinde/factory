@@ -35,6 +35,8 @@ describe('build', () => {
     expect(checks).toHaveBeenCalledWith('/work/snapshot', config);
     expect(requests[0]?.tools).toEqual(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash']);
     expect(requests[0]?.role).toBe('build');
+    expect(requests[0]?.readOnly).toBe(false);
+    expect(requests[0]?.workspaceDir).toBe('/work/repo');
   });
 
   it('keeps the pull number of the existing change', async () => {

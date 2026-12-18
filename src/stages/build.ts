@@ -79,7 +79,7 @@ export async function build(state: Run, deps: BuildDeps): Promise<StageResult> {
     writablePaths: bullets(config.writablePaths),
     checks: bullets(checkLines),
   });
-  const reply = await agent({ role: 'build', prompt, schema: BuildReply, workspaceDir: workspace.dir, tools: TOOLS });
+  const reply = await agent({ role: 'build', prompt, schema: BuildReply, workspaceDir: workspace.dir, tools: TOOLS, readOnly: false });
   if (!reply.ok) {
     const failed = again(reply.reason);
     return failed;

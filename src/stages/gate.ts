@@ -36,6 +36,7 @@ export async function gate(state: Run, deps: GateDeps): Promise<StageResult> {
     schema: GateReply,
     workspaceDir: deps.workspace.dir,
     tools: TOOLS,
+    readOnly: true,
   });
   if (!reply.ok) {
     const failed = again(reply.reason);

@@ -59,4 +59,12 @@ describe('dockerArgs', () => {
     expect(withFile).toContain('-i');
     expect(withFile.indexOf('-i')).toBeLessThan(withFile.indexOf('factory-graph-agent'));
   });
+
+  it('mounts the folder read-only for a read-only request', () => {
+    const readOnly = dockerArgs({ ...request, readOnly: true });
+    const writable = dockerArgs({ ...request, readOnly: false });
+    expect(readOnly).toContain('/data/run/work:/work:ro');
+    expect(writable).toContain('/data/run/work:/work');
+    expect(writable).not.toContain('/data/run/work:/work:ro');
+  });
 });

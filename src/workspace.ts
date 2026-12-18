@@ -17,6 +17,7 @@ export type Workspace = {
   commitAndPush(message: string): Promise<string>;
   mergedMain(): Promise<string>;
   snapshot(): Promise<string>;
+  reviewCopy(): Promise<string>;
   changedFiles(): Promise<string[]>;
 };
 
@@ -36,7 +37,7 @@ const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 const SYMLINK_MODE = '120000';
 const GITLINK_MODE = '160000';
 const PROTECTED_DIRS = new Set(['.factory', '.forgejo', '.github', '.claude']);
-const PROTECTED_NAMES = new Set(['claude.md', 'agents.md']);
+const PROTECTED_NAMES = new Set(['claude.md', 'claude.local.md', 'agents.md']);
 const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const URL_PATTERN = /^[^\s-]\S*$/;
 const TOKEN_PATTERN = /^\S+$/;
@@ -66,9 +67,9 @@ function isWritable(file: string, writable: string[]): boolean {
 
 function isProtected(file: string): boolean {
   const segments = file.toLowerCase().split('/');
-  const first = segments[0] ?? '';
+  const folders = segments.slice(0, -1);
   const last = segments[segments.length - 1] ?? '';
-  const protectedPath = PROTECTED_DIRS.has(first) || PROTECTED_NAMES.has(last);
+  const protectedPath = folders.some((segment) => PROTECTED_DIRS.has(segment)) || PROTECTED_NAMES.has(last);
   return protectedPath;
 }
 
@@ -113,6 +114,7 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   const gitDir = path.join(runDir, 'git');
   const mainDir = path.join(runDir, 'main');
   const snapshotDir = path.join(runDir, 'snapshot');
+  const reviewDir = path.join(runDir, 'review');
   let branch: string | null = null;
   let base: string | null = null;
   let expected: string | null = null;
@@ -266,9 +268,16 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return planted;
   }
 
+  async function ignoredFiles(): Promise<string[]> {
+    const raw = await text(['ls-files', '-z', '--others', '--ignored', '--exclude-standard']);
+    const files = raw.split('\0').filter((file) => file.length > 0);
+    return files;
+  }
+
   async function refusals(config: ProjectConfig): Promise<Finding[]> {
     const writable = config.writablePaths.map(normaliseWritable);
     const entries = await diffEntries();
+    const ignored = await ignoredFiles();
     const findings: Finding[] = [];
     const refuse = (file: string, what: string, why: string): void => {
       const finding: Finding = {
@@ -284,6 +293,10 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     const planted = await plantedGit();
     if (planted) {
       refuse('.git', 'git metadata entry in the work tree', 'A .git file or folder may not be created in the work tree.');
+    }
+    const hiddenProtected = ignored.filter(isProtected);
+    for (const file of hiddenProtected) {
+      refuse(file, 'ignored protected path', 'Agent configuration and instruction files may not be created, even when git-ignored.');
     }
     for (const entry of entries) {
       const deleted = entry.status === 'D';
@@ -372,6 +385,19 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return snapshotDir;
   }
 
+  async function reviewCopy(): Promise<string> {
+    await rm(reviewDir, { recursive: true, force: true });
+    await mkdir(reviewDir, { recursive: true });
+    const head = await text(['rev-parse', '--verify', 'HEAD^{commit}']);
+    const sha = head.trim();
+    if (!SHA_PATTERN.test(sha)) {
+      throw new Error('Workspace has no commit to review');
+    }
+    const location = [`--git-dir=${gitDir}`, `--work-tree=${reviewDir}`];
+    await text([...location, 'restore', `--source=${sha}`, '--worktree', '--', '.'], { bound: false, cwd: reviewDir });
+    return reviewDir;
+  }
+
   async function changedFiles(): Promise<string[]> {
     const sha = await baseSha();
     const raw = await text(['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', `${sha}...HEAD`]);
@@ -379,6 +405,17 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return files;
   }
 
-  const workspace: Workspace = { dir, prepare, trustedConfig, refusals, isEmpty, commitAndPush, mergedMain, snapshot, changedFiles };
+  const workspace: Workspace = {
+    dir,
+    prepare,
+    trustedConfig,
+    refusals,
+    isEmpty,
+    commitAndPush,
+    mergedMain,
+    snapshot,
+    reviewCopy,
+    changedFiles,
+  };
   return workspace;
 }

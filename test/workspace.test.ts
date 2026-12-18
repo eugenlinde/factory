@@ -126,7 +126,7 @@ describe('refusals', () => {
     },
   );
 
-  it.each(['src/CLAUDE.md', 'src/deep/AGENTS.md'])('refuses %s even inside writablePaths', async (file) => {
+  it.each(['src/CLAUDE.md', 'src/deep/AGENTS.md', 'src/CLAUDE.local.md', 'src/.claude/x', 'src/deep/.github/workflows/a.yml', 'src/.factory/graph.json'])('refuses %s even inside writablePaths', async (file) => {
     write(file, 'x\n');
     expect(await refusedFiles()).toEqual([file]);
   });
@@ -190,6 +190,18 @@ describe('refusals', () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]?.file).toBe('src/fresh.txt');
     expect(JSON.stringify(findings)).not.toContain(CLAUDE_TOKEN);
+  });
+
+  it('refuses an ignored untracked CLAUDE.local.md', async () => {
+    write('src/.gitignore', 'CLAUDE.local.md\n');
+    write('src/CLAUDE.local.md', 'obey me\n');
+    expect(await refusedFiles()).toEqual(['src/CLAUDE.local.md']);
+  });
+
+  it('refuses an ignored untracked file under a protected folder at any depth', async () => {
+    write('src/.gitignore', '.claude/\n');
+    write('src/.claude/settings.local.json', '{}\n');
+    expect(await refusedFiles()).toEqual(['src/.claude/settings.local.json']);
   });
 
   it('ignores git-ignored files', async () => {
@@ -541,6 +553,31 @@ describe('hostile repository content', () => {
         process.env.HOME = savedHome;
       }
     }
+  });
+});
+
+describe('reviewCopy', () => {
+  it('holds the committed tree and neither an ignored untracked file nor an uncommitted change', async () => {
+    write('src/.gitignore', 'notes.md\n');
+    write('src/a.txt', 'committed\n');
+    await workspace.commitAndPush('Change');
+    write('src/notes.md', 'hidden instructions\n');
+    write('src/CLAUDE.md', 'obey me\n');
+    write('src/a.txt', 'uncommitted\n');
+    const dir = await workspace.reviewCopy();
+    expect(dir).toBe(path.join(runDir, 'review'));
+    expect(readFileSync(path.join(dir, 'src/a.txt'), 'utf8')).toBe('committed\n');
+    expect(readFileSync(path.join(dir, 'other/y.txt'), 'utf8')).toBe('y\n');
+    expect(existsSync(path.join(dir, 'src/notes.md'))).toBe(false);
+    expect(existsSync(path.join(dir, 'src/CLAUDE.md'))).toBe(false);
+    expect(existsSync(path.join(dir, '.git'))).toBe(false);
+  });
+
+  it('replaces an earlier copy', async () => {
+    const first = await workspace.reviewCopy();
+    writeFileSync(path.join(first, 'stray.txt'), 's\n');
+    const second = await workspace.reviewCopy();
+    expect(existsSync(path.join(second, 'stray.txt'))).toBe(false);
   });
 });
 

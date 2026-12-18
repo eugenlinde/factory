@@ -9,6 +9,7 @@ export type ContainerRequest = {
   env: Record<string, string>;
   timeoutMs: number;
   stdinFile?: string;
+  readOnly?: boolean;
 };
 
 export type ContainerResult = { exitCode: number; stdout: string; stderr: string; timedOut: boolean };
@@ -38,6 +39,7 @@ export function dockerArgs(request: ContainerRequest): string[] {
   }
   const envArgs = envNames.flatMap((name) => ['-e', name]);
   const interactive = request.stdinFile === undefined ? [] : ['-i'];
+  const mount = request.readOnly === true ? `${request.workdir}:/work:ro` : `${request.workdir}:/work`;
   const args = [
     'run',
     '--rm',
@@ -45,7 +47,7 @@ export function dockerArgs(request: ContainerRequest): string[] {
     '--name',
     request.name,
     '-v',
-    `${request.workdir}:/work`,
+    mount,
     '-w',
     '/work',
     ...envArgs,

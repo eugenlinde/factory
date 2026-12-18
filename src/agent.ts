@@ -12,6 +12,7 @@ export type AgentRequest<T> = {
   schema: z.ZodType<T>;
   workspaceDir: string;
   tools: string[];
+  readOnly: boolean;
 };
 
 export type AgentResult<T> = { ok: true; value: T } | { ok: false; reason: string };
@@ -93,6 +94,7 @@ export function makeRunAgent(deps: AgentDeps): RunAgent {
         env: { [deps.auth.name]: deps.auth.value },
         timeoutMs: AGENT_TIMEOUT_MS,
         stdinFile: promptFile,
+        readOnly: request.readOnly,
       });
       if (result.timedOut) {
         return TIMED_OUT;
