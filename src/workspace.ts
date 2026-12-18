@@ -42,6 +42,7 @@ const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const URL_PATTERN = /^[^\s-]\S*$/;
 const TOKEN_PATTERN = /^\S+$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const BASE_REF = 'refs/factory/base';
 const SAFE_CONFIG = [
   'core.hooksPath=/dev/null',
   'core.fsmonitor=false',
@@ -117,7 +118,7 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   const reviewDir = path.join(runDir, 'review');
   let branch: string | null = null;
   let base: string | null = null;
-  let expected: string | null = null;
+  let expected: string | null | undefined;
 
   const inherited = INHERITED_ENV.filter((name) => process.env[name] !== undefined);
   const inheritedEntries = inherited.map((name) => [name, process.env[name] as string]);
@@ -177,7 +178,7 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return present;
   }
 
-  async function remoteSha(ref: string): Promise<string | null> {
+  async function refSha(ref: string): Promise<string | null> {
     const output = await text(['rev-parse', '--verify', '-q', `${ref}^{commit}`]).catch(() => '');
     const sha = output.trim();
     const found = SHA_PATTERN.test(sha) ? sha : null;
@@ -185,13 +186,24 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   }
 
   async function recordRemoteState(name: string): Promise<string> {
-    const main = await remoteSha('refs/remotes/origin/main');
+    const main = await refSha('refs/remotes/origin/main');
     if (main === null) {
       throw new Error('Remote has no main branch');
     }
+    await text(['update-ref', BASE_REF, main]);
     base = main;
-    expected = await remoteSha(`refs/remotes/origin/${name}`);
+    expected = await refSha(`refs/remotes/origin/${name}`);
     return main;
+  }
+
+  async function pushedSha(name: string): Promise<string | null> {
+    if (expected !== undefined) {
+      return expected;
+    }
+    await text(['fetch', '--prune', '--no-recurse-submodules', 'origin'], { auth: true });
+    const known = await refSha(`refs/remotes/origin/${name}`);
+    expected = known;
+    return known;
   }
 
   async function currentBranch(): Promise<string> {
@@ -208,13 +220,16 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   }
 
   async function baseSha(): Promise<string> {
-    const name = await currentBranch();
+    await currentBranch();
     if (base !== null) {
       return base;
     }
-    await text(['fetch', '--prune', '--no-recurse-submodules', 'origin'], { auth: true });
-    const sha = await recordRemoteState(name);
-    return sha;
+    const recorded = await refSha(BASE_REF);
+    if (recorded === null) {
+      throw new Error('Workspace is not prepared');
+    }
+    base = recorded;
+    return recorded;
   }
 
   async function prepare(name: string): Promise<void> {
@@ -357,7 +372,8 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     await text(['reset', '-q', sha]);
     await text(['add', '-A']);
     await text(['commit', '-q', '--no-verify', '-m', message]);
-    const lease = `--force-with-lease=refs/heads/${current}:${expected ?? ''}`;
+    const leased = await pushedSha(current);
+    const lease = `--force-with-lease=refs/heads/${current}:${leased ?? ''}`;
     await text(['push', '-q', lease, 'origin', `HEAD:refs/heads/${current}`], { auth: true });
     const head = await text(['rev-parse', 'HEAD']);
     const pushed = head.trim();

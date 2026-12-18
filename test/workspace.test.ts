@@ -392,7 +392,7 @@ describe('prepare', () => {
     expect(config.checks).toEqual([{ name: 'test', command: 'true' }]);
   });
 
-  it('a workspace opened on an existing run folder derives its base by fetching', async () => {
+  it('a workspace opened on an existing run folder reads the base recorded at prepare', async () => {
     const reopened = openWorkspace(runDir, { url: remoteDir, token: FORGE_TOKEN }, [FORGE_TOKEN, CLAUDE_TOKEN]);
     const config = await reopened.trustedConfig();
     expect(config.writablePaths).toEqual(['src']);
@@ -424,6 +424,33 @@ describe('prepare', () => {
 
   it('rejects a branch name that could be an option', async () => {
     await expect(workspace.prepare('--upload-pack=x')).rejects.toThrow('Invalid branch');
+  });
+});
+
+describe('the recorded base', () => {
+  it('a second workspace on the same run folder keeps the base of prepare after main moved', async () => {
+    write('src/a.txt', 'first\n');
+    await workspace.commitAndPush('First');
+    const base = git(remoteDir, 'rev-parse', 'refs/heads/main').trim();
+    const seed = path.join(root, 'seed');
+    git(seed, 'pull', '-q', 'origin', 'main');
+    writeFileSync(path.join(seed, 'src/theirs.txt'), 'theirs\n');
+    writeFileSync(path.join(seed, '.factory/graph.json'), JSON.stringify({ checks: [{ name: 'moved', command: 'true' }], writablePaths: ['src'], deploy: { command: 'true' } }));
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-m', 'someone else');
+    git(seed, 'push', 'origin', 'main');
+    const second = openWorkspace(runDir, { url: remoteDir, token: FORGE_TOKEN }, [FORGE_TOKEN, CLAUDE_TOKEN]);
+    writeFileSync(path.join(second.dir, 'src/a.txt'), 'second\n');
+    const config = await second.trustedConfig();
+    expect(config.checks).toEqual([{ name: 'test', command: 'true' }]);
+    const refused = await second.refusals(projectConfig);
+    expect(refused).toEqual([]);
+    const sha = await second.commitAndPush('Second');
+    const parent = git(remoteDir, 'rev-parse', `${sha}^`).trim();
+    expect(parent).toBe(base);
+    const touched = git(remoteDir, 'diff', '--name-only', parent, sha).trim().split('\n');
+    expect(touched).toEqual(['src/a.txt']);
+    expect(git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim()).toBe(sha);
   });
 });
 
