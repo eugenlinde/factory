@@ -12,3 +12,28 @@ export const GateReply = z.object({
 export const BuildReply = z.object({
   summary: z.string(),
 });
+
+export const ReviewReply = z.object({
+  reviewed: z.boolean(),
+  summary: z.string(),
+  findings: z.array(
+    z.object({
+      severity: z.enum(['critical', 'major']),
+      rule: z.enum([
+        'data-loss',
+        'security',
+        'cannot-start',
+        'opposite-of-spec',
+        'wrong-main-path',
+        'criterion-not-met',
+        'no-test',
+        'unhandled-error',
+        'project-rule',
+      ]),
+      file: z.string(),
+      line: z.number().nullable(),
+      what: z.string(),
+      why: z.string(),
+    }),
+  ),
+});
