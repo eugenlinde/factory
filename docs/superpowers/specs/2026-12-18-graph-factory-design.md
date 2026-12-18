@@ -1,0 +1,169 @@
+# A graph factory: design
+
+Status: draft from a design conversation on 2026-12-18. Nothing is built. Items the owner has not confirmed are listed under "Open decisions".
+
+## Intent
+
+Today the factory's workflow is a graph that nobody wrote down as one: its nodes are Forgejo workflows, its edges are labels and events, its state is spread over issues, labels and pull requests. It works, but:
+
+- it is slow: every step waits for a runner, checks the repository out again and starts from nothing;
+- the label system is complicated and is the part the owner likes least;
+- the owner does not use the forge as a place to work. In practice the owner gives Claude Desktop an input, it opens the issue, and everything after that is automatic.
+
+The owner wants the factory as one explicit graph that runs in one process: an input goes in, a merged and deployed change comes out, and a human takes part only when the graph asks.
+
+## Goals
+
+- The whole workflow is one graph in code: readable in one place, testable as a whole, runnable without a forge on the owner's machine.
+- Three stages, **build**, **verify**, **deploy**, in one major loop.
+- An input is not an issue. It can come from the owner, from an error log, or from another agent, and the graph sees one shape for all of them.
+- Several inputs can be in work at once, and one run can do work in parallel.
+- A run that cannot go on pauses with its state saved and can be resumed from the same place.
+- Verify is independent of build: build does not decide what it is judged by.
+
+## Non-goals (first version)
+
+- More than one input source. The first version takes the owner's input only.
+- A spending limit of its own. The provider's limits (Claude, OpenRouter) stop a run; the factory does not count cost.
+- A user interface. The owner talks to the factory through Claude Desktop.
+- Changing the current bash core. This is a new core, built as a separate prototype and compared on the same inputs.
+
+## Anti-goals
+
+- An agent that decides whether its own work passed.
+- An agent process that holds the right to merge.
+- A loop with no limit and no way out.
+- Two places that both claim to hold the state of a run.
+
+## Constraints
+
+- The rules that made the current factory safe carry over: agent text is data, parsed against a schema and never executed; no secret reaches a process that runs an agent; every rule has a test.
+- The deterministic checks (unit, feature and end-to-end tests, lint) run somewhere the build agent cannot change.
+- Nothing project-specific in the core: commands, paths and code rules come from the project.
+
+## Approaches considered
+
+- **A. One graph in one process, the forge only as git remote and merge gate (chosen direction).** Removes the labels and the per-step runner overhead. Costs a long-running service, a database for the state, and a sandbox the forge's jobs gave for free.
+- B. Keep the forge as the engine and only write the graph down (states and allowed transitions in one file, checked by a test). Cheapest, keeps the audit trail, does not fix speed or the labels.
+- C. A hybrid: issue, approval and merge stay on the forge; the build-verify loop moves into one job. Fixes most of the speed, keeps the labels.
+
+On the engine: LangGraph is the working assumption. It gives shared state, checkpoints, pause and resume, parallel branches and subgraphs ready-made, and it pays off further if more workflows later share the same tools and state. The plain alternative is ordinary code around Claude Agent SDK calls: enough for a linear flow with two loops, but resume and parallel branches would be written by hand.
+
+## Design
+
+### The graph
+
+```
+input → GATE ──green──→ BUILD → VERIFY → DEPLOY → done
+          |               ↑        |        |
+         red              └─ back ─┘        |
+          ↓               └──── back ───────┘
+       to the source
+
+every stage can also end in: ESCAPE (pause, state kept, a human resumes)
+```
+
+### State
+
+One state object per run. Every node reads and writes it; nothing is passed through files, comments or labels.
+
+- `input`: the source, the text, attachments.
+- `requirement`: the sharpened requirement with its acceptance criteria. Written once by the gate, then frozen.
+- `change`: the branch and the diff of the current attempt.
+- `findings`: what verify or deploy sent back: failed checks, review findings, what failed on deploy and whether the previous version was restored.
+- `rounds`: counters, per stage and for the major loop.
+- `outcome`: where the run stands, and the reason when it escaped.
+
+### The gate
+
+One node before the loop. It answers two questions about an input:
+
+1. Is it precise enough to build from?
+2. Is it something the factory can do at all, that is, a change to this repository's code, and not something outside it (infrastructure, secrets, DNS, third-party accounts, manual data fixes)?
+
+- **Green:** the gate writes the frozen requirement with acceptance criteria into the state. Build and verify both read it.
+- **Red:** the gate returns the reason to the source: the questions it needs answered, or what is out of the factory's reach.
+
+The gate and the sharpening of the requirement are one step. This is what the current spec agent does (`spec-ready` or `needs-info`), with an automatic decision in place of the owner's approval.
+
+The gate is one pass, not a loop. Its decision is schema-validated output, so code decides the edge. It is an agent and will sometimes be wrong: a false green is caught later, more expensively, by build's escape. It is a cheap filter, not a guarantee.
+
+### Build
+
+Turns the requirement into a change: code and its tests. On a later round it reads `findings` and repairs them; it does not start over.
+
+Build may run the project's deterministic checks itself before handing over, so that a typo does not cost a whole round. Build is ready when those checks are green, not when the agent says so.
+
+### Verify
+
+Its own system. Build knows nothing about how it works. It decides whether the change meets the requirement, from two parts:
+
+- **Deterministic:** the pipeline: unit tests, feature tests, end-to-end tests where needed, lint.
+- **Agent review:** a reviewer with its own context and a fixed rubric, run after the deterministic part is green.
+
+Verify reads the requirement from the state, not from build. If it does not pass the change, its findings go into the state and the flow goes back to build.
+
+The pass or fail decision is made by code over the review's schema-validated output, as the current gate script does.
+
+### Deploy
+
+Merges and gets the change live. If it fails, it writes what failed into the state and the flow goes back to build.
+
+What comes out of a live deploy (errors, feedback) is input for a later run.
+
+### Stage outcomes
+
+Every stage ends in one of:
+
+| Outcome | Meaning |
+|---|---|
+| done | hand over to the next stage |
+| again | one more round inside the same stage |
+| escape | pause, keep the state and the reason, hand to a human |
+
+Verify and deploy have a fourth: **back**, to build, with findings.
+
+"Again" means different things. In build it is real work: write, run the checks, repair. In verify and deploy it is only for passing failures (a broken test runner, review output that fails its schema, a network error).
+
+### Limits and escape
+
+- The major loop (verify back to build) runs at most 3 times. Then escape.
+- Every stage can call escape.
+- Escape is a pause, not an end. The state is saved, a human can add guidance, and the run resumes from the same place.
+- Reaching the provider's limit is an escape, not a crash: the state stays and the run resumes when the limit is back.
+
+### What stays of the forge
+
+- The git remote.
+- Branch protection and one CI workflow: merge only on green checks, a rule the agent cannot change.
+- The pull request as the trail: the requirement and a summary of the reviews in its description.
+
+Labels, the issue as input, the queue and the per-step workflows go away.
+
+### Security boundaries
+
+- The orchestrator holds the forge token. An agent node runs in a separate process without it.
+- Each run works on its own clean copy of the repository in its own container.
+- The reviewer does not share a context with the builder.
+
+## Open decisions
+
+Proposed in the conversation, not confirmed by the owner:
+
+- **The engine.** LangGraph or plain code around the Agent SDK. The owner is still looking into LangGraph.
+- **How the owner's input comes in.** Proposed: an MCP server with three tools (submit, status, answer a question), so that Claude Desktop is the interface.
+- **Where the work items live.** Proposed: a table in the same database as the checkpoints.
+- **Where the factory's reach is written down.** Proposed: a file in the project that lists what is in (code, tests, migrations) and what is out, read by the gate.
+- **Whether the owner can override a red gate.**
+- **When the gate says red.** Proposed: only when the ambiguity changes what gets built; for smaller gaps it makes an assumption and writes it into the requirement.
+- **Limits inside a stage**, and whether "the CI is red" and "the reviewer found something" count separately.
+- **Escape on no progress.** Proposed: escape at once when verify returns the same findings twice in a row.
+- **Conflicts with `main`.** With parallel runs they become frequent; proposed as an explicit edge back to build.
+- **Trust per source**, before a second source is added. An error log is untrusted text: whoever can cause an error writes part of the prompt. Each source needs a rule for how far it goes on its own.
+- **The self-feeding loop.** A deploy that causes an error that becomes an input needs a rule, for example: the same error after two attempts goes to a human.
+- **Tools.** Proposed: internal tools, databases and APIs are MCP servers, so they work with any engine.
+- **How this relates to `factory-loop`,** which already has a product-owner agent, a deployer and a log watcher around the current core.
+
+## Not measured
+
+How much of today's time goes to waiting for runners and how much to the agents' own work. The speed gain from one process is the first, not the second. The numbers are in the forge's run history and should be read before the prototype is judged.
