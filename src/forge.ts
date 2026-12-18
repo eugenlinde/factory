@@ -13,6 +13,8 @@ export type Forge = {
 type Reply = { status: number; json: unknown };
 
 const REQUEST_TIMEOUT_MS = 30_000;
+const PULL_PAGE_SIZE = 50;
+const MAX_PULL_PAGES = 100;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BRANCH_PATTERN = /^[A-Za-z0-9._/-]+$/;
 
@@ -109,15 +111,21 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
   }
 
   async function findOpenPull(branch: string): Promise<number | null> {
-    const path = '/pulls?state=open';
-    const reply = await request('GET', path);
-    const pulls = asArray(expectOk(reply, 'GET', path));
-    for (const entry of pulls) {
-      const pull = asRecord(entry);
-      const head = asRecord(pull.head);
-      if (head.ref === branch) {
-        const found = pullNumber(pull);
-        return found;
+    for (let page = 1; page <= MAX_PULL_PAGES; page += 1) {
+      const path = `/pulls?state=open&limit=${PULL_PAGE_SIZE}&page=${page}`;
+      const reply = await request('GET', path);
+      const pulls = asArray(expectOk(reply, 'GET', path));
+      for (const entry of pulls) {
+        const pull = asRecord(entry);
+        const head = asRecord(pull.head);
+        const target = asRecord(pull.base);
+        if (head.ref === branch && target.ref === 'main') {
+          const found = pullNumber(pull);
+          return found;
+        }
+      }
+      if (pulls.length < PULL_PAGE_SIZE) {
+        return null;
       }
     }
     return null;
@@ -131,6 +139,13 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
     }
     const payload = { head: input.branch, base: 'main', title: input.title, body: input.body };
     const reply = await request('POST', '/pulls', payload);
+    if (reply.status === 409) {
+      const raced = await findOpenPull(input.branch);
+      if (raced === null) {
+        throw new Error('Forge request failed: POST /pulls returned 409');
+      }
+      return raced;
+    }
     const created = pullNumber(expectOk(reply, 'POST', '/pulls'));
     return created;
   }

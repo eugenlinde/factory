@@ -13,7 +13,7 @@ const API = `/api/v1/repos/${REPO}`;
 
 let server: Server;
 let seen: Seen[];
-let answers: Record<string, Answer>;
+let answers: Record<string, Answer | Answer[]>;
 let url: string;
 
 async function readBody(request: IncomingMessage): Promise<string> {
@@ -33,7 +33,8 @@ beforeEach(async () => {
     const method = request.method ?? '';
     const path = request.url ?? '';
     seen.push({ method, url: path, auth: request.headers.authorization, body });
-    const answer = answers[`${method} ${path}`] ?? { status: 404 };
+    const configured = answers[`${method} ${path}`] ?? { status: 404 };
+    const answer = Array.isArray(configured) ? (configured.shift() ?? { status: 404 }) : configured;
     response.statusCode = answer.status;
     response.setHeader('content-type', 'application/json');
     const payload = answer.body === undefined ? '' : JSON.stringify(answer.body);
@@ -52,7 +53,7 @@ const forge = () => makeForge({ forgeUrl: url, forgeToken: TOKEN, forgeRepo: REP
 
 describe('openPull', () => {
   it('creates a pull and sends the token', async () => {
-    answers[`GET ${API}/pulls?state=open`] = { status: 200, body: [] };
+    answers[`GET ${API}/pulls?state=open&limit=50&page=1`] = { status: 200, body: [] };
     answers[`POST ${API}/pulls`] = { status: 201, body: { number: 7 } };
     const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
     expect(number).toBe(7);
@@ -63,16 +64,63 @@ describe('openPull', () => {
   });
 
   it('returns the existing pull for the branch', async () => {
-    answers[`GET ${API}/pulls?state=open`] = {
+    answers[`GET ${API}/pulls?state=open&limit=50&page=1`] = {
       status: 200,
       body: [
-        { number: 3, head: { ref: 'other' } },
-        { number: 4, head: { ref: 'factory/x' } },
+        { number: 3, base: { ref: 'main' }, head: { ref: 'other' } },
+        { number: 4, base: { ref: 'main' }, head: { ref: 'factory/x' } },
       ],
     };
     const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
     expect(number).toBe(4);
     expect(seen.some((entry) => entry.method === 'POST')).toBe(false);
+  });
+
+  it('finds the existing pull on the second page', async () => {
+    const full = Array.from({ length: 50 }, (_, index) => ({
+      number: index + 100,
+      base: { ref: 'main' },
+      head: { ref: `b${index}` },
+    }));
+    answers[`GET ${API}/pulls?state=open&limit=50&page=1`] = { status: 200, body: full };
+    answers[`GET ${API}/pulls?state=open&limit=50&page=2`] = {
+      status: 200,
+      body: [{ number: 9, base: { ref: 'main' }, head: { ref: 'factory/x' } }],
+    };
+    const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
+    expect(number).toBe(9);
+    expect(seen.some((entry) => entry.method === 'POST')).toBe(false);
+  });
+
+  it('returns the existing pull when the forge answers 409 to the POST', async () => {
+    const first = `GET ${API}/pulls?state=open&limit=50&page=1`;
+    answers[first] = [
+      { status: 200, body: [] },
+      { status: 200, body: [{ number: 12, base: { ref: 'main' }, head: { ref: 'factory/x' } }] },
+    ];
+    answers[`POST ${API}/pulls`] = { status: 409, body: {} };
+    const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
+    expect(number).toBe(12);
+  });
+
+  it('throws when a 409 is followed by an empty lookup', async () => {
+    answers[`GET ${API}/pulls?state=open&limit=50&page=1`] = [
+      { status: 200, body: [] },
+      { status: 200, body: [] },
+    ];
+    answers[`POST ${API}/pulls`] = { status: 409, body: {} };
+    const attempt = forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
+    await expect(attempt).rejects.toThrow('409');
+  });
+
+  it('ignores a pull from the same branch to another base', async () => {
+    answers[`GET ${API}/pulls?state=open&limit=50&page=1`] = {
+      status: 200,
+      body: [{ number: 5, base: { ref: 'dev' }, head: { ref: 'factory/x' } }],
+    };
+    answers[`POST ${API}/pulls`] = { status: 201, body: { number: 6 } };
+    const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
+    expect(number).toBe(6);
   });
 
   it('refuses a branch with unsafe characters', async () => {
@@ -149,6 +197,21 @@ describe('ciState', () => {
     ]);
     const outcome = await forge().ciState(SHA, ['a']);
     expect(outcome).toEqual({ state: 'success', failed: [] });
+  });
+
+  it('is failure when the first entry of a required context is failure', async () => {
+    status([
+      { context: 'a', status: 'failure' },
+      { context: 'a', status: 'success' },
+    ]);
+    const outcome = await forge().ciState(SHA, ['a']);
+    expect(outcome).toEqual({ state: 'failure', failed: ['a'] });
+  });
+
+  it('is pending for a status outside the known set', async () => {
+    status([{ context: 'a', status: 'warning' }]);
+    const outcome = await forge().ciState(SHA, ['a']);
+    expect(outcome).toEqual({ state: 'pending', failed: [] });
   });
 
   it('is refused unless the sha matches ^[0-9a-f]{40}$', async () => {
