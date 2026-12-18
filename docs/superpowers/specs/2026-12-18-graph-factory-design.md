@@ -6,7 +6,7 @@ Status: draft from a design conversation on 2026-12-18. Nothing is built. Items 
 
 Today the factory's workflow is a graph that nobody wrote down as one: its nodes are Forgejo workflows, its edges are labels and events, its state is spread over issues, labels and pull requests. It works, but:
 
-- it is slow: every step waits for a runner, checks the repository out again and starts from nothing;
+- it feels slow. Measured (see "Measured"), the time is not in the runners: most of it is waiting for an approval, and the rest is the agents' and the CI's own work;
 - the label system is complicated and is the part the owner likes least;
 - the owner does not use the forge as a place to work. In practice the owner gives Claude Desktop an input, it opens the issue, and everything after that is automatic.
 
@@ -43,9 +43,11 @@ The owner wants the factory as one explicit graph that runs in one process: an i
 
 ## Approaches considered
 
-- **A. One graph in one process, the forge only as git remote and merge gate (chosen direction).** Removes the labels and the per-step runner overhead. Costs a long-running service, a database for the state, and a sandbox the forge's jobs gave for free.
-- B. Keep the forge as the engine and only write the graph down (states and allowed transitions in one file, checked by a test). Cheapest, keeps the audit trail, does not fix speed or the labels.
-- C. A hybrid: issue, approval and merge stay on the forge; the build-verify loop moves into one job. Fixes most of the speed, keeps the labels.
+- **A. One graph in one process, the forge only as git remote and merge gate (chosen direction).** Removes the labels and makes the graph explicit. It does not make one run noticeably faster: the per-step runner overhead it removes is seconds. Costs a long-running service, a database for the state, and a sandbox the forge's jobs gave for free.
+- B. Keep the forge as the engine and only write the graph down (states and allowed transitions in one file, checked by a test). Cheapest, keeps the audit trail, does not remove the labels.
+- C. A hybrid: issue, approval and merge stay on the forge; the build-verify loop moves into one job. Keeps the labels and, by the measurement, gains little time.
+
+What the measurement changes: the speed comes from the automatic gate (no waiting for an approval), from more runs in parallel, and from running the CI and the review side by side. None of these needs a new engine. The case for the graph is the labels and a workflow that is written down in one place.
 
 On the engine: LangGraph is the working assumption. It gives shared state, checkpoints, pause and resume, parallel branches and subgraphs ready-made, and it pays off further if more workflows later share the same tools and state. The plain alternative is ordinary code around Claude Agent SDK calls: enough for a linear flow with two loops, but resume and parallel branches would be written by hand.
 
@@ -164,6 +166,27 @@ Proposed in the conversation, not confirmed by the owner:
 - **Tools.** Proposed: internal tools, databases and APIs are MCP servers, so they work with any engine.
 - **How this relates to `factory-loop`,** which already has a product-owner agent, a deployer and a log watcher around the current core.
 
-## Not measured
+## Measured
 
-How much of today's time goes to waiting for runners and how much to the agents' own work. The speed gain from one process is the first, not the second. The numbers are in the forge's run history and should be read before the prototype is judged.
+From the forge's run history of the loop experiment's product (`kysi-statistikaametilt`): 33 merged factory pull requests, from the issue to the merge.
+
+| Phase | Median | Share of all time |
+|---|---|---|
+| Issue → spec ready | 1.0 min | 1% |
+| Spec ready → `approved` | 2.3 min | 68% |
+| `approved` → pull request opened | 0.1 min | 4% |
+| Pull request opened → review passed | 4.7 min | 15% |
+| Review passed → merged | 0.4 min | 12% |
+| Issue → merged | 11.6 min | 100% |
+
+- **Waiting for the approver is 80% of the time**: the `approved` label on the spec and the merge at the end. The medians are small; a few issues that waited for hours make the share.
+- **Nothing waits for a runner.** Between the pull request opening and the review passing, some job is running 94% of the time. With no job running: 6%, a median of 6 seconds per pull request. A run starts a median of 1 to 2 seconds after it is created.
+- **The pipeline's time is agent work and CI.** Agent jobs are 61% of it (the implementation agent: median 135 s, 90th percentile 346 s); CI jobs sum to 40%.
+- **The one measurable overhead is polling.** The review starts a median of 16 s after the CI ends (90th percentile 31 s).
+- **Few fix rounds.** 30 of 33 passed in the first round, 2 in the second, 1 in the third.
+
+Limits of the measurement:
+
+- The approver was mostly the loop's product-owner agent, not a person. The waiting is its work (reading the spec, trying the change), not a human's delay.
+- Setup time inside a job (checkout, fetching the core) was not read from the logs. A skipped job takes about 1 s and the whole gate job 5 s, so it is probably a few seconds per job.
+- Two merged pull requests were left out: no `review-passed` label, or no link to an issue.
