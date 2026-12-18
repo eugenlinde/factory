@@ -12,8 +12,9 @@ const TAIL_LENGTH = 4000;
 
 function failure(name: string, result: ContainerResult): Finding {
   const output = result.stdout + result.stderr;
-  const tail = output.slice(-TAIL_LENGTH);
-  const why = result.timedOut ? `timed out after ${CHECKS_TIMEOUT_MS} ms\n${tail}`.slice(-TAIL_LENGTH) : tail;
+  const marker = result.timedOut ? `timed out after ${CHECKS_TIMEOUT_MS} ms\n` : '';
+  const room = TAIL_LENGTH - marker.length;
+  const why = marker + output.slice(-room);
   const finding: Finding = { source: 'checks', rule: 'check-failed', file: null, line: null, what: name, why };
   return finding;
 }

@@ -73,9 +73,13 @@ function appendTail(current: string, chunk: Buffer): string {
   return tail;
 }
 
-function killContainer(name: string): void {
-  const killer = spawn('docker', ['kill', name], { stdio: 'ignore', env: childEnvironment({}) });
-  killer.on('error', () => undefined);
+function killContainer(name: string): Promise<void> {
+  const done = new Promise<void>((resolve) => {
+    const killer = spawn('docker', ['kill', name], { stdio: 'ignore', env: childEnvironment({}) });
+    killer.on('error', () => resolve());
+    killer.on('close', () => resolve());
+  });
+  return done;
 }
 
 export const runContainer: RunContainer = async (request) => {
@@ -100,7 +104,7 @@ export const runContainer: RunContainer = async (request) => {
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      killContainer(request.name);
+      void killContainer(request.name);
       child.kill('SIGKILL');
     }, request.timeoutMs);
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -118,7 +122,12 @@ export const runContainer: RunContainer = async (request) => {
       finish(127);
     });
     child.on('close', (code) => {
-      finish(code ?? 137);
+      const exitCode = code ?? 137;
+      if (!timedOut) {
+        finish(exitCode);
+        return;
+      }
+      void killContainer(request.name).then(() => finish(exitCode));
     });
   });
   return result;

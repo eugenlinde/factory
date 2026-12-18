@@ -40,11 +40,13 @@ describe('runChecks', () => {
     const { run, requests } = fake({});
     const result = await runChecks('/work', deps(run));
     expect(result).toEqual({ green: true, findings: [] });
-    expect(requests.map((request) => request.command)).toEqual([
+    const commands = requests.map((request) => request.command);
+    expect(commands).toEqual([
       ['sh', '-c', 'npm test'],
       ['sh', '-c', 'npm run lint'],
     ]);
-    expect(requests.map((request) => request.name)).toEqual(['fg-abcdef123456-checks-1', 'fg-abcdef123456-checks-2']);
+    const names = requests.map((request) => request.name);
+    expect(names).toEqual(['fg-abcdef123456-checks-1', 'fg-abcdef123456-checks-2']);
     expect(requests[0]!.timeoutMs).toBe(900_000);
     expect(requests[0]!.workdir).toBe('/work');
     expect(requests[0]!.image).toBe('img');
@@ -74,11 +76,20 @@ describe('runChecks', () => {
     expect(result.findings[0]!.why).toMatch(/timed out/);
   });
 
+  it('keeps the timeout marker when the output is long', async () => {
+    const { run } = fake({ 'npm test': { exitCode: 137, stdout: 'y'.repeat(5000), stderr: '', timedOut: true } });
+    const result = await runChecks('/work', deps(run));
+    const why = result.findings[0]!.why;
+    expect(why).toMatch(/timed out/);
+    expect(why.length).toBeLessThanOrEqual(4000);
+  });
+
   it('passes no environment to the container', async () => {
     const { run, requests } = fake({});
     await runChecks('/work', deps(run, { ...config, setup: 'npm ci' }));
     expect(requests).toHaveLength(3);
-    expect(requests.map((request) => request.env)).toEqual([{}, {}, {}]);
+    const envs = requests.map((request) => request.env);
+    expect(envs).toEqual([{}, {}, {}]);
   });
 
   it('a failed setup stops before the checks', async () => {
@@ -94,7 +105,8 @@ describe('runChecks', () => {
   it('numbers checks after setup', async () => {
     const { run, requests } = fake({});
     await runChecks('/work', deps(run, { ...config, setup: 'npm ci' }));
-    expect(requests.map((request) => request.name)).toEqual([
+    const names = requests.map((request) => request.name);
+    expect(names).toEqual([
       'fg-abcdef123456-checks-1',
       'fg-abcdef123456-checks-2',
       'fg-abcdef123456-checks-3',
