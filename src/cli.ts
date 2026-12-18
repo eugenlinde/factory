@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
 import { readEnv } from './config.js';
+import { removeContainers } from './container.js';
 import { buildGraph } from './graph.js';
 import type { Stages } from './graph.js';
 import { RECURSION_LIMIT } from './limits.js';
@@ -66,13 +67,15 @@ function checkedDataDir(deps: CliDeps): string {
   return dataDir;
 }
 
-function stagesFor(runId: string, dataDir: string, deps: CliDeps): Stages {
+type Wiring = { stages: Stages; cleanup: () => Promise<void> };
+
+function wiringFor(runId: string, dataDir: string, deps: CliDeps): Wiring {
   if (deps.stages !== undefined) {
-    const given = deps.stages(runId);
+    const given: Wiring = { stages: deps.stages(runId), cleanup: async () => undefined };
     return given;
   }
   const env = readEnv(rawEnv(deps));
-  const wired = wireStages(env, runId, { dataDir });
+  const wired: Wiring = { stages: wireStages(env, runId, { dataDir }), cleanup: () => removeContainers(runId) };
   return wired;
 }
 
@@ -141,10 +144,12 @@ async function submit(args: string[], deps: CliDeps, say: (line: string) => void
   }
   const dataDir = checkedDataDir(deps);
   const runId = newRunId();
-  const stages = guarded(stagesFor(runId, dataDir, deps), { secrets: secretValues(rawEnv(deps)), say });
+  const wiring = wiringFor(runId, dataDir, deps);
+  const stages = guarded(wiring.stages, { secrets: secretValues(rawEnv(deps)), say });
   say(`run ${runId}`);
   const release = await acquireLock(dataDir, runId);
   try {
+    await wiring.cleanup();
     const code = await withRun(dataDir, runId, async (saver) => {
       const graph = buildGraph(stages).compile({ checkpointer: saver });
       const input = { runId, input: { source: 'owner' as const, text, notes: [] as string[] } };
@@ -187,13 +192,20 @@ async function resume(args: string[], deps: CliDeps, say: (line: string) => void
   const release = await acquireLock(dataDir, runId);
   try {
     const before = await snapshotOf(dataDir, runId);
-    if (!before.known || !before.paused) {
+    const finished = before.values.status === 'done';
+    if (!before.known || (!before.paused && finished)) {
       throw new Error(`run ${runId} is not paused`);
     }
-    const stages = guarded(stagesFor(runId, dataDir, deps), { secrets: secretValues(rawEnv(deps)), say });
+    const wiring = wiringFor(runId, dataDir, deps);
+    const stages = guarded(wiring.stages, { secrets: secretValues(rawEnv(deps)), say });
+    await wiring.cleanup();
+    if (!before.paused) {
+      say('continuing an interrupted run');
+    }
     const code = await withRun(dataDir, runId, async (saver) => {
       const graph = buildGraph(stages).compile({ checkpointer: saver });
-      const result = await graph.invoke(new Command({ resume: guidance }), threadConfig(runId));
+      const config = threadConfig(runId);
+      const result = before.paused ? await graph.invoke(new Command({ resume: guidance }), config) : await graph.invoke(null, config);
       const exit = await finish(result, runId, say);
       return exit;
     });

@@ -134,3 +134,46 @@ export const runContainer: RunContainer = async (request) => {
   });
   return result;
 };
+
+export type RunDocker = (args: string[]) => Promise<{ exitCode: number; stdout: string }>;
+
+const RUN_ID_PATTERN = /^[a-z0-9]{12}$/;
+const CONTAINER_ID_PATTERN = /^[0-9a-f]{12,64}$/;
+const DOCKER_CLEANUP_TIMEOUT_MS = 30_000;
+
+export const runDocker: RunDocker = (args) => {
+  const result = new Promise<{ exitCode: number; stdout: string }>((resolve) => {
+    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'ignore'], env: childEnvironment({}) });
+    let stdout = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), DOCKER_CLEANUP_TIMEOUT_MS);
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout = appendTail(stdout, chunk);
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ exitCode: 127, stdout: '' });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ exitCode: code ?? 1, stdout });
+    });
+  });
+  return result;
+};
+
+export async function removeContainers(runId: string, docker: RunDocker = runDocker): Promise<void> {
+  if (!RUN_ID_PATTERN.test(runId)) {
+    throw new Error('Invalid run id');
+  }
+  try {
+    const listed = await docker(['ps', '-aq', '--filter', `name=^fg-${runId}-`]);
+    const lines = listed.stdout.split('\n');
+    const ids = lines.map((line) => line.trim()).filter((id) => CONTAINER_ID_PATTERN.test(id));
+    if (listed.exitCode !== 0 || ids.length === 0) {
+      return;
+    }
+    await docker(['rm', '-f', ...ids]);
+  } catch {
+    return;
+  }
+}

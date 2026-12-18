@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dockerArgs } from '../src/container.js';
+import { dockerArgs, removeContainers } from '../src/container.js';
 import type { ContainerRequest } from '../src/container.js';
 
 const request: ContainerRequest = {
@@ -66,5 +66,40 @@ describe('dockerArgs', () => {
     expect(readOnly).toContain('/data/run/work:/work:ro');
     expect(writable).toContain('/data/run/work:/work');
     expect(writable).not.toContain('/data/run/work:/work:ro');
+  });
+});
+
+describe('removeContainers', () => {
+  it('lists the containers of the run by name and removes them', async () => {
+    const calls: string[][] = [];
+    const docker = async (args: string[]) => {
+      calls.push(args);
+      const reply = { exitCode: 0, stdout: args[0] === 'ps' ? 'abcdef123456\n0123456789ab\n' : '' };
+      return reply;
+    };
+    await removeContainers('abcdef123456', docker);
+    expect(calls).toEqual([
+      ['ps', '-aq', '--filter', 'name=^fg-abcdef123456-'],
+      ['rm', '-f', 'abcdef123456', '0123456789ab'],
+    ]);
+  });
+
+  it('removes nothing when none is left and ignores a failing docker', async () => {
+    const calls: string[][] = [];
+    const empty = async (args: string[]) => {
+      calls.push(args);
+      const reply = { exitCode: 0, stdout: '' };
+      return reply;
+    };
+    await removeContainers('abcdef123456', empty);
+    expect(calls).toHaveLength(1);
+    const broken = async (): Promise<{ exitCode: number; stdout: string }> => {
+      throw new Error('no daemon');
+    };
+    await expect(removeContainers('abcdef123456', broken)).resolves.toBeUndefined();
+  });
+
+  it('refuses a run id outside the pattern', async () => {
+    await expect(removeContainers('x; rm', async () => ({ exitCode: 0, stdout: '' }))).rejects.toThrow('Invalid run id');
   });
 });

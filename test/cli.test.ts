@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../src/cli.js';
@@ -10,7 +11,8 @@ import type { Parts } from '../src/wire.js';
 import type { Env } from '../src/config.js';
 import type { Forge } from '../src/forge.js';
 import type { Stages } from '../src/graph.js';
-import { isRunId, newRunId } from '../src/runs.js';
+import { buildGraph } from '../src/graph.js';
+import { acquireLock, isRunId, newRunId, openCheckpointer } from '../src/runs.js';
 import type { Run, Stage, StageResult } from '../src/state.js';
 import { fakeAgent, fakeWorkspace, run as runState } from './stages/fakes.js';
 
@@ -188,6 +190,24 @@ describe('resume', () => {
     expect(calls.gate).toBe(1);
   });
 
+  it('of a run whose process died mid-stage continues it to done', async () => {
+    const id = newRunId();
+    const first = fakeStages();
+    const saver = await openCheckpointer(dataDir, id);
+    const graph = buildGraph(first.stages).compile({ checkpointer: saver });
+    const input = { runId: id, input: { source: 'owner' as const, text: 'do it', notes: [] as string[] } };
+    await expect(graph.invoke(input, { configurable: { thread_id: id }, recursionLimit: 2 })).rejects.toThrow();
+    saver.db.close();
+    expect(first.calls.verify).toBe(0);
+    const second = fakeStages();
+    const code = await main(['resume', id], deps({ stages: () => second.stages }));
+    expect(code).toBe(0);
+    expect(lines).toContain('continuing an interrupted run');
+    expect(second.calls.gate).toBe(0);
+    expect(second.calls.deploy).toBe(1);
+    expect(lines[lines.length - 1]).toBe(`done ${id}`);
+  });
+
   it('of an unknown run exits 1 and creates nothing', async () => {
     const { stages } = fakeStages();
     const code = await main(['resume', 'zzzzzz', 'x'], deps({ stages: () => stages }));
@@ -270,6 +290,43 @@ describe('the run lock', () => {
     expect(existsSync(lock)).toBe(false);
     await main(['resume', id, 'again'], deps({ stages: () => fakeStages().stages }));
     expect(existsSync(lock)).toBe(false);
+  });
+
+  it('a lock holding the pid of a dead process is taken over', async () => {
+    const first = fakeStages({ gate: [{ outcome: 'red', reason: 'which?' }] });
+    await main(['submit', 'do it'], deps({ stages: () => first.stages }));
+    const id = runIdOf();
+    const lock = path.join(dataDir, 'runs', id, 'lock');
+    const dead = spawnSync('true').pid;
+    writeFileSync(lock, `${dead}\n`);
+    lines = [];
+    const code = await main(['resume', id, 'x'], deps({ stages: () => fakeStages().stages }));
+    expect(code).toBe(0);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('a lock holding the pid of a live process refuses', async () => {
+    const first = fakeStages({ gate: [{ outcome: 'red', reason: 'which?' }] });
+    await main(['submit', 'do it'], deps({ stages: () => first.stages }));
+    const id = runIdOf();
+    const lock = path.join(dataDir, 'runs', id, 'lock');
+    writeFileSync(lock, `${process.pid}\n`);
+    lines = [];
+    const code = await main(['resume', id, 'x'], deps({ stages: () => fakeStages().stages }));
+    expect(code).toBe(1);
+    expect(lines).toEqual([`error: run ${id} is already running`]);
+  });
+
+  it('the lock file holds the pid and a signal handler is set only while it is held', async () => {
+    const id = newRunId();
+    const before = process.listenerCount('SIGTERM');
+    const release = await acquireLock(dataDir, id);
+    const held = readFileSync(path.join(dataDir, 'runs', id, 'lock'), 'utf8').trim();
+    expect(held).toBe(String(process.pid));
+    expect(process.listenerCount('SIGTERM')).toBe(before + 1);
+    expect(process.listenerCount('SIGINT')).toBeGreaterThan(0);
+    await release();
+    expect(process.listenerCount('SIGTERM')).toBe(before);
   });
 
   it('status takes no lock and works while a run is locked', async () => {

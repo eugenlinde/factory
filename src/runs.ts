@@ -1,10 +1,13 @@
 import { randomInt } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, rm } from 'node:fs/promises';
+import { existsSync, rmSync } from 'node:fs';
+import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 
 const RUN_ID_PATTERN = /^[a-z0-9]{6,12}$/;
+const PID_PATTERN = /^[1-9][0-9]{0,9}$/;
+const SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
+const SIGNAL_EXIT: Record<string, number> = { SIGINT: 130, SIGTERM: 143 };
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const ID_LENGTH = 12;
 
@@ -57,20 +60,61 @@ export async function openCheckpointer(dataDir: string, id: string): Promise<Sql
   return saver;
 }
 
-export async function acquireLock(dataDir: string, id: string): Promise<() => Promise<void>> {
-  const directory = runDirectory(dataDir, id);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const file = path.join(directory, 'lock');
-  let handle;
+function isAlive(pid: number): boolean {
   try {
-    handle = await open(file, 'wx', 0o600);
+    process.kill(pid, 0);
+  } catch (error) {
+    const gone = (error as NodeJS.ErrnoException).code === 'ESRCH';
+    const alive = !gone;
+    return alive;
+  }
+  return true;
+}
+
+async function isStale(file: string): Promise<boolean> {
+  const content = await readFile(file, 'utf8').catch(() => '');
+  const text = content.trim();
+  if (!PID_PATTERN.test(text)) {
+    return false;
+  }
+  const alive = isAlive(Number(text));
+  const stale = !alive;
+  return stale;
+}
+
+async function createLock(file: string, id: string): Promise<void> {
+  try {
+    const handle = await open(file, 'wx', 0o600);
+    await handle.writeFile(`${process.pid}\n`);
+    await handle.close();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new Error(`run ${id} is already running`);
     }
     throw error;
   }
-  await handle.close();
-  const release = () => rm(file, { force: true });
+}
+
+export async function acquireLock(dataDir: string, id: string): Promise<() => Promise<void>> {
+  const directory = runDirectory(dataDir, id);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, 'lock');
+  if (existsSync(file) && (await isStale(file))) {
+    await rm(file, { force: true });
+  }
+  await createLock(file, id);
+  const onSignal = (signal: NodeJS.Signals): void => {
+    rmSync(file, { force: true });
+    process.exit(SIGNAL_EXIT[signal] ?? 1);
+  };
+  for (const signal of SIGNALS) {
+    process.on(signal, onSignal);
+  }
+  const release = async (): Promise<void> => {
+    for (const signal of SIGNALS) {
+      process.off(signal, onSignal);
+    }
+    await rm(file, { force: true });
+  };
   return release;
 }
