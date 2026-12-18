@@ -40,10 +40,11 @@ const relativePath = nonEmpty.refine(
   (value) => {
     const rawSegments = value.split('/');
     const segments = rawSegments.filter((segment) => segment !== '' && segment !== '.');
+    const empty = segments.length === 0;
     const escapes = segments.includes('..');
     const absolute = value.startsWith('/');
     const factory = segments[0] === '.factory';
-    return !escapes && !absolute && !factory;
+    return !empty && !escapes && !absolute && !factory;
   },
   { message: 'path must be relative, inside the workspace and outside .factory' },
 );

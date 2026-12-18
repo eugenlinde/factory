@@ -92,6 +92,9 @@ describe('parseProjectConfig', () => {
 
   it.each([
     ['dotdot', { writablePaths: ['src/../x'] }],
+    ['dot', { writablePaths: ['.'] }],
+    ['dot slash', { writablePaths: ['./'] }],
+    ['dot doubled slash', { writablePaths: ['.//'] }],
     ['absolute', { writablePaths: ['/etc'] }],
     ['factory dir', { writablePaths: ['.factory/config.json'] }],
     ['dotted factory dir', { writablePaths: ['./.factory/config.json'] }],
