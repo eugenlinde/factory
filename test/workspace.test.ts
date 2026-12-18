@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -162,7 +162,7 @@ describe('refusals', () => {
   });
 
   it('refuses a file renamed from outside writablePaths into it', async () => {
-    git(workspace.dir, 'mv', 'other/y.txt', 'src/y.txt');
+    renameSync(path.join(workspace.dir, 'other/y.txt'), path.join(workspace.dir, 'src/y.txt'));
     const files = await refusedFiles();
     expect(files).toEqual(['other/y.txt']);
   });
@@ -234,7 +234,7 @@ describe('commitAndPush', () => {
     expect(subject).toBe('Change things');
     const files = git(remoteDir, 'ls-tree', '-r', '--name-only', sha);
     expect(files).toContain('src/new.txt');
-    const config = readFileSync(path.join(workspace.dir, '.git/config'), 'utf8');
+    const config = readFileSync(path.join(runDir, 'git/config'), 'utf8');
     expect(config).not.toContain(FORGE_TOKEN);
   });
 
@@ -321,16 +321,91 @@ describe('prepare', () => {
     expect(existsSync(path.join(workspace.dir, 'src/later.txt'))).toBe(true);
   });
 
-  it('restores a tampered .git/config so the agent cannot redirect the push', async () => {
-    const configFile = path.join(workspace.dir, '.git/config');
-    writeFileSync(configFile, `${readFileSync(configFile, 'utf8')}[url "https://evil.invalid/"]\n\tinsteadOf = ${remoteDir}\n`);
+  it('the work tree has no .git entry after prepare', async () => {
+    expect(existsSync(path.join(workspace.dir, '.git'))).toBe(false);
+    mkdirSync(path.join(workspace.dir, '.git'));
     await workspace.prepare(BRANCH);
-    const config = readFileSync(configFile, 'utf8');
-    expect(config).not.toContain('evil.invalid');
+    expect(existsSync(path.join(workspace.dir, '.git'))).toBe(false);
+  });
+
+  it('a .git/commondir or .git folder planted in the work tree does not change where the push goes', async () => {
+    const decoy = path.join(root, 'decoy.git');
+    git(root, 'init', '--bare', '-b', 'main', decoy);
+    const planted = path.join(workspace.dir, '.git');
+    mkdirSync(planted);
+    writeFileSync(path.join(planted, 'config'), `[remote "origin"]\n\turl = ${decoy}\n`);
+    writeFileSync(path.join(planted, 'commondir'), `${planted}\n`);
+    writeFileSync(path.join(planted, 'HEAD'), 'ref: refs/heads/main\n');
     write('src/a.txt', 'changed\n');
-    const sha = await workspace.commitAndPush('Still works');
+    const sha = await workspace.commitAndPush('Planted');
     const remoteSha = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
     expect(remoteSha).toBe(sha);
+    const decoyRefs = git(decoy, 'for-each-ref');
+    expect(decoyRefs).toBe('');
+    const files = git(remoteDir, 'ls-tree', '-r', '--name-only', sha);
+    expect(files).not.toContain('.git/');
+  });
+
+  it('a top-level .git planted in the work tree is refused', async () => {
+    mkdirSync(path.join(workspace.dir, '.git'));
+    const files = await refusedFiles();
+    expect(files).toEqual(['.git']);
+    const findings = await workspace.refusals(projectConfig);
+    expect(findings[0]?.rule).toBe('diff-refused');
+  });
+
+  it('a top-level .git file is refused', async () => {
+    write('.git', 'gitdir: /somewhere/else\n');
+    expect(await refusedFiles()).toEqual(['.git']);
+  });
+
+  it('moving refs/remotes/origin/main inside the git dir after prepare does not change the diff base', async () => {
+    write('.factory/graph.json', '{}\n');
+    git(workspace.dir, `--git-dir=${path.join(runDir, 'git')}`, `--work-tree=${workspace.dir}`, 'add', '-A');
+    git(workspace.dir, `--git-dir=${path.join(runDir, 'git')}`, `--work-tree=${workspace.dir}`, 'commit', '-m', 'evil');
+    git(workspace.dir, `--git-dir=${path.join(runDir, 'git')}`, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const files = await refusedFiles();
+    expect(files).toContain('.factory/graph.json');
+  });
+
+  it('trustedConfig reads the sha recorded at prepare', async () => {
+    const seed = path.join(root, 'seed');
+    writeFileSync(path.join(seed, '.factory/graph.json'), JSON.stringify({ checks: [{ name: 'later', command: 'true' }], deploy: { command: 'true' } }));
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-m', 'new config');
+    git(seed, 'push', 'origin', 'main');
+    const config = await workspace.trustedConfig();
+    expect(config.checks).toEqual([{ name: 'test', command: 'true' }]);
+  });
+
+  it('a workspace opened on an existing run folder derives its base by fetching', async () => {
+    const reopened = openWorkspace(runDir, { url: remoteDir, token: FORGE_TOKEN }, [FORGE_TOKEN, CLAUDE_TOKEN]);
+    const config = await reopened.trustedConfig();
+    expect(config.writablePaths).toEqual(['src']);
+  });
+
+  it('the git child does not inherit GIT_TRACE or GIT_DIR from the parent environment', async () => {
+    const traceFile = path.join(root, 'trace.log');
+    const saved = { GIT_TRACE: process.env.GIT_TRACE, GIT_DIR: process.env.GIT_DIR, GIT_CURL_VERBOSE: process.env.GIT_CURL_VERBOSE };
+    process.env.GIT_TRACE = traceFile;
+    process.env.GIT_DIR = path.join(root, 'nowhere');
+    process.env.GIT_CURL_VERBOSE = '1';
+    try {
+      await workspace.prepare(BRANCH);
+      write('src/a.txt', 'changed\n');
+      const sha = await workspace.commitAndPush('Env');
+      const remoteSha = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
+      expect(remoteSha).toBe(sha);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
+    expect(existsSync(traceFile)).toBe(false);
   });
 
   it('rejects a branch name that could be an option', async () => {

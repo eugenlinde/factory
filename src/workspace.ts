@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parseProjectConfig } from './config.js';
 import type { ProjectConfig } from './config.js';
@@ -27,7 +27,7 @@ type DiffEntry = {
   path: string;
 };
 
-type RunOptions = { auth?: boolean; cwd?: string };
+type RunOptions = { auth?: boolean; cwd?: string; bound?: boolean };
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
@@ -38,6 +38,8 @@ const PROTECTED_NAMES = new Set(['claude.md', 'agents.md']);
 const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const URL_PATTERN = /^[^\s-]\S*$/;
 const TOKEN_PATTERN = /^\S+$/;
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const INHERITED_ENV = ['PATH', 'HOME', 'LANG'];
 const AUTHOR = { name: 'factory', email: 'factory@forgejo.invalid' };
 
 function redact(text: string, secrets: string[]): string {
@@ -105,14 +107,21 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   }
   const hidden = [remote.token, ...secrets].filter((secret) => secret.length > 0);
   const dir = path.join(runDir, 'repo');
+  const gitDir = path.join(runDir, 'git');
   const mainDir = path.join(runDir, 'main');
   const snapshotDir = path.join(runDir, 'snapshot');
   let branch: string | null = null;
+  let base: string | null = null;
+  let expected: string | null = null;
 
-  const environment = {
-    ...process.env,
+  const inherited = INHERITED_ENV.filter((name) => process.env[name] !== undefined);
+  const inheritedEntries = inherited.map((name) => [name, process.env[name] as string]);
+  const environment: Record<string, string> = {
+    ...Object.fromEntries(inheritedEntries),
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_NO_REPLACE_OBJECTS: '1',
     GIT_TERMINAL_PROMPT: '0',
     GIT_AUTHOR_NAME: AUTHOR.name,
     GIT_AUTHOR_EMAIL: AUTHOR.email,
@@ -140,11 +149,12 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   }
 
   async function run(args: string[], options: RunOptions = {}): Promise<Buffer> {
-    const { auth = false, cwd = dir } = options;
+    const { auth = false, cwd = dir, bound = true } = options;
     const header = `http.extraHeader=Authorization: token ${remote.token}`;
+    const location = bound ? [`--git-dir=${gitDir}`, `--work-tree=${dir}`] : [];
     const prefix = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
     const authPrefix = auth ? ['-c', header] : [];
-    const output = await execute([...prefix, ...authPrefix, ...args], cwd);
+    const output = await execute([...location, ...prefix, ...authPrefix, ...args], cwd);
     return output;
   }
 
@@ -154,48 +164,51 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return decoded;
   }
 
-  async function restoreGitConfig(): Promise<void> {
-    const gitDir = path.join(dir, '.git');
-    const lines = [
-      '[core]',
-      '\trepositoryformatversion = 0',
-      '\tfilemode = true',
-      '\tbare = false',
-      '\tlogallrefupdates = true',
-      '[remote "origin"]',
-      `\turl = ${remote.url}`,
-      '\tfetch = +refs/heads/*:refs/remotes/origin/*',
-      '',
-    ];
-    await writeFile(path.join(gitDir, 'config'), lines.join('\n'));
-    await rm(path.join(gitDir, 'hooks'), { recursive: true, force: true });
-  }
-
-  async function inRepo(args: string[], options: RunOptions = {}): Promise<string> {
-    await restoreGitConfig();
-    const output = await text(args, options);
-    return output;
-  }
-
-  function requireBranch(): string {
-    if (branch === null) {
-      throw new Error('Workspace is not prepared');
-    }
-    return branch;
-  }
-
-  async function realign(): Promise<void> {
-    const current = requireBranch();
-    await inRepo(['symbolic-ref', 'HEAD', `refs/heads/${current}`]);
-    await inRepo(['reset', '-q', 'origin/main']);
-  }
-
   async function isCloned(): Promise<boolean> {
-    const present = await stat(path.join(dir, '.git')).then(
+    const present = await stat(path.join(gitDir, 'HEAD')).then(
       () => true,
       () => false,
     );
     return present;
+  }
+
+  async function remoteSha(ref: string): Promise<string | null> {
+    const output = await text(['rev-parse', '--verify', '-q', `${ref}^{commit}`]).catch(() => '');
+    const sha = output.trim();
+    const found = SHA_PATTERN.test(sha) ? sha : null;
+    return found;
+  }
+
+  async function recordRemoteState(name: string): Promise<void> {
+    const main = await remoteSha('refs/remotes/origin/main');
+    if (main === null) {
+      throw new Error('Remote has no main branch');
+    }
+    base = main;
+    expected = await remoteSha(`refs/remotes/origin/${name}`);
+  }
+
+  async function currentBranch(): Promise<string> {
+    if (branch !== null) {
+      return branch;
+    }
+    const head = await text(['symbolic-ref', '--short', 'HEAD']);
+    const name = head.trim();
+    if (!BRANCH_PATTERN.test(name) || name.includes('..')) {
+      throw new Error('Workspace is not prepared');
+    }
+    branch = name;
+    return name;
+  }
+
+  async function baseSha(): Promise<string> {
+    const name = await currentBranch();
+    if (base === null) {
+      await text(['fetch', '--prune', 'origin'], { auth: true });
+      await recordRemoteState(name);
+    }
+    const sha = base as unknown as string;
+    return sha;
   }
 
   async function prepare(name: string): Promise<void> {
@@ -205,42 +218,49 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     await mkdir(runDir, { recursive: true });
     const cloned = await isCloned();
     if (cloned) {
-      await restoreGitConfig();
       await text(['fetch', '--prune', 'origin'], { auth: true });
     } else {
-      await text(['clone', '--', remote.url, dir], { auth: true, cwd: runDir });
-      await restoreGitConfig();
+      await rm(dir, { recursive: true, force: true });
+      await rm(gitDir, { recursive: true, force: true });
+      await text(['clone', '-q', `--separate-git-dir=${gitDir}`, '--', remote.url, dir], { auth: true, cwd: runDir, bound: false });
     }
-    await text(['checkout', '-q', '-f', '-B', name, 'origin/main']);
-    await text(['reset', '-q', '--hard', 'origin/main']);
+    await rm(path.join(dir, '.git'), { recursive: true, force: true });
+    await recordRemoteState(name);
+    const start = base as unknown as string;
+    await text(['checkout', '-q', '-f', '-B', name, start]);
+    await text(['reset', '-q', '--hard', start]);
     await text(['clean', '-q', '-f', '-f', '-d', '-x']);
     branch = name;
   }
 
   async function trustedConfig(): Promise<ProjectConfig> {
-    const raw = await inRepo(['show', 'origin/main:.factory/graph.json']);
+    const sha = await baseSha();
+    const raw = await text(['show', `${sha}:.factory/graph.json`]);
     const config = parseProjectConfig(raw);
     return config;
   }
 
   async function diffEntries(): Promise<DiffEntry[]> {
-    await realign();
-    await inRepo(['add', '-A']);
-    const raw = await inRepo(['diff', '--cached', '--raw', '-z', '-M', '--no-abbrev', 'HEAD']);
+    const sha = await baseSha();
+    await text(['reset', '-q', sha]);
+    await text(['add', '-A']);
+    const raw = await text(['diff', '--cached', '--raw', '-z', '-M', '--no-abbrev', sha]);
     const entries = parseRaw(raw);
     return entries;
   }
 
   async function blobSize(sha: string): Promise<number> {
-    const raw = await inRepo(['cat-file', '-s', sha]);
+    const raw = await text(['cat-file', '-s', sha]);
     const size = Number(raw.trim());
     return size;
   }
 
-  async function blobContent(sha: string): Promise<Buffer> {
-    await restoreGitConfig();
-    const content = await run(['cat-file', 'blob', sha]);
-    return content;
+  async function plantedGit(): Promise<boolean> {
+    const planted = await lstat(path.join(dir, '.git')).then(
+      () => true,
+      () => false,
+    );
+    return planted;
   }
 
   async function refusals(config: ProjectConfig): Promise<Finding[]> {
@@ -258,6 +278,10 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
       };
       findings.push(finding);
     };
+    const planted = await plantedGit();
+    if (planted) {
+      refuse('.git', 'git metadata entry in the work tree', 'A .git file or folder may not be created in the work tree.');
+    }
     for (const entry of entries) {
       const deleted = entry.status === 'D';
       if (entry.oldPath !== null && !isWritable(entry.oldPath, writable)) {
@@ -293,7 +317,7 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
         refuse(entry.path, 'file over 1 MB', 'Files over 1 MB may not be committed.');
         continue;
       }
-      const content = await blobContent(entry.newSha);
+      const content = await run(['cat-file', 'blob', entry.newSha]);
       const leaksInContent = hidden.some((secret) => content.includes(secret));
       const leaksInPath = hidden.some((secret) => entry.path.includes(secret));
       if (leaksInContent || leaksInPath) {
@@ -304,26 +328,34 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   }
 
   async function isEmpty(): Promise<boolean> {
-    await realign();
-    const status = await inRepo(['status', '--porcelain', '--untracked-files=all']);
+    const sha = await baseSha();
+    await text(['reset', '-q', sha]);
+    const status = await text(['status', '--porcelain', '--untracked-files=all']);
     const empty = status.trim().length === 0;
     return empty;
   }
 
   async function commitAndPush(message: string): Promise<string> {
-    const current = requireBranch();
-    await realign();
-    await inRepo(['add', '-A']);
-    await inRepo(['commit', '-q', '--no-verify', '-m', message]);
-    await inRepo(['push', '-q', '--force-with-lease', 'origin', `HEAD:refs/heads/${current}`], { auth: true });
-    const sha = await inRepo(['rev-parse', 'HEAD']);
-    const trimmed = sha.trim();
-    return trimmed;
+    const current = await currentBranch();
+    const sha = await baseSha();
+    await text(['reset', '-q', sha]);
+    await text(['add', '-A']);
+    await text(['commit', '-q', '--no-verify', '-m', message]);
+    const lease = `--force-with-lease=refs/heads/${current}:${expected ?? ''}`;
+    await text(['push', '-q', lease, 'origin', `HEAD:refs/heads/${current}`], { auth: true });
+    const head = await text(['rev-parse', 'HEAD']);
+    const pushed = head.trim();
+    expected = pushed;
+    return pushed;
   }
 
   async function mergedMain(): Promise<string> {
     await rm(mainDir, { recursive: true, force: true });
-    await text(['clone', '-q', '--branch', 'main', '--single-branch', '--', remote.url, mainDir], { auth: true, cwd: runDir });
+    await text(['clone', '-q', '--branch', 'main', '--single-branch', '--', remote.url, mainDir], {
+      auth: true,
+      cwd: runDir,
+      bound: false,
+    });
     return mainDir;
   }
 
