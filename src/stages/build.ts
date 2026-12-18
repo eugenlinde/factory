@@ -92,6 +92,10 @@ export async function build(state: Run, deps: BuildDeps): Promise<StageResult> {
     return refusedResult;
   }
   const empty = await workspace.isEmpty();
+  if (empty && state.undeployed) {
+    const redeploy: StageResult = { outcome: 'done', reason: 'no change; redeploying main', change: null, findings: [] };
+    return redeploy;
+  }
   if (empty) {
     const unchanged = again('no change');
     return unchanged;

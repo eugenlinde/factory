@@ -115,6 +115,8 @@ export function next(state: Run): Stage | 'escape' | 'end' {
   if (last.outcome === 'escape' || last.outcome === 'red') return 'escape';
   if (last.outcome === 'again') return last.stage;
   if (last.outcome === 'back') return 'build';
+  const redeploys = last.stage === 'build' && state.change === null && state.undeployed;
+  if (redeploys) return 'deploy';
   const following = FOLLOWING[last.stage];
   return following;
 }

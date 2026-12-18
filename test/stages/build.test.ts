@@ -78,6 +78,17 @@ describe('build', () => {
     expect(calls.some((call) => call.startsWith('commitAndPush'))).toBe(false);
   });
 
+  it('no change while merged work is undeployed is done without a change', async () => {
+    const { agent } = fakeAgent(ok);
+    const { workspace, calls } = fakeWorkspace({ isEmpty: vi.fn(async () => true) });
+    const checks = fakeChecks();
+    const state = run({ requirement, undeployed: true });
+    const result = await build(state, { agent, workspace, checks });
+    const pushed = calls.filter((call) => call.startsWith('commitAndPush'));
+    expect(result).toEqual({ outcome: 'done', reason: 'no change; redeploying main', change: null, findings: [] });
+    expect(pushed).toEqual([]);
+  });
+
   it('red checks return again with the check findings and nothing is pushed', async () => {
     const failed = [finding({ what: 'unit', why: 'expected 1 got 2' })];
     const { agent } = fakeAgent(ok);

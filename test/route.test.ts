@@ -164,6 +164,13 @@ describe('routing', () => {
     expect(next(after)).toBe('deploy');
   });
 
+  it('a build with no change goes straight to deploy while merged work is undeployed', () => {
+    const state = run({ change: null, undeployed: true });
+    const result = { outcome: 'done' as const, reason: 'no change', change: null, findings: [] };
+    const after = apply(state, advance(state, 'build', result));
+    expect(next(after)).toBe('deploy');
+  });
+
   it('a merged result without a change does not count another merge', () => {
     const state = run({ change: null, undeployed: true, merges: 1 });
     const after = apply(state, advance(state, 'deploy', { outcome: 'back', reason: 'down', change: null, findings: [finding('d')], merged: true }));
