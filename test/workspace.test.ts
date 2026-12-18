@@ -1,0 +1,382 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ProjectConfig } from '../src/config.js';
+import { openWorkspace } from '../src/workspace.js';
+import type { Workspace } from '../src/workspace.js';
+
+const FORGE_TOKEN = 'forge-secret-token-1234';
+const CLAUDE_TOKEN = 'claude-secret-token-5678';
+const BRANCH = 'factory/run-1';
+
+const gitEnv = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_AUTHOR_NAME: 'seed',
+  GIT_AUTHOR_EMAIL: 'seed@example.invalid',
+  GIT_COMMITTER_NAME: 'seed',
+  GIT_COMMITTER_EMAIL: 'seed@example.invalid',
+};
+
+function git(cwd: string, ...args: string[]): string {
+  const output = execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return output;
+}
+
+const projectConfig: ProjectConfig = {
+  setup: null,
+  checks: [{ name: 'test', command: 'true' }],
+  writablePaths: ['src'],
+  outOfReach: [],
+  requiredChecks: [],
+  deploy: { command: 'true', rollback: null, healthUrl: null },
+};
+
+const graphJson = JSON.stringify({
+  checks: [{ name: 'test', command: 'true' }],
+  writablePaths: ['src'],
+  deploy: { command: 'true' },
+});
+
+let root: string;
+let remoteDir: string;
+let runDir: string;
+let workspace: Workspace;
+
+function seedRemote(): void {
+  git(root, 'init', '--bare', '-b', 'main', remoteDir);
+  const seed = path.join(root, 'seed');
+  git(root, 'clone', remoteDir, seed);
+  git(seed, 'checkout', '-b', 'main');
+  mkdirSync(path.join(seed, '.factory'));
+  mkdirSync(path.join(seed, 'src'));
+  mkdirSync(path.join(seed, 'other'));
+  writeFileSync(path.join(seed, '.factory/graph.json'), graphJson);
+  writeFileSync(path.join(seed, 'src/a.txt'), 'a\n');
+  writeFileSync(path.join(seed, 'src/gone.txt'), 'gone\n');
+  writeFileSync(path.join(seed, 'other/y.txt'), 'y\n');
+  writeFileSync(path.join(seed, 'other/z.txt'), 'z\n');
+  git(seed, 'add', '-A');
+  git(seed, 'commit', '-m', 'seed');
+  git(seed, 'push', 'origin', 'main');
+}
+
+function write(relative: string, content: string | Buffer): void {
+  const file = path.join(workspace.dir, relative);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+
+async function refusedFiles(): Promise<(string | null)[]> {
+  const findings = await workspace.refusals(projectConfig);
+  const files = findings.map((finding) => finding.file);
+  return files;
+}
+
+beforeEach(async () => {
+  root = mkdtempSync(path.join(tmpdir(), 'workspace-test-'));
+  remoteDir = path.join(root, 'remote.git');
+  runDir = path.join(root, 'run');
+  mkdirSync(runDir);
+  seedRemote();
+  workspace = openWorkspace(runDir, { url: remoteDir, token: FORGE_TOKEN }, [FORGE_TOKEN, CLAUDE_TOKEN]);
+  await workspace.prepare(BRANCH);
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('workspace layout', () => {
+  it('keeps the repository at <runDir>/repo', () => {
+    expect(workspace.dir).toBe(path.join(runDir, 'repo'));
+    expect(existsSync(path.join(workspace.dir, 'src/a.txt'))).toBe(true);
+  });
+});
+
+describe('refusals', () => {
+  it('a change inside writablePaths has no refusals', async () => {
+    write('src/a.txt', 'changed\n');
+    write('src/new.txt', 'new\n');
+    const findings = await workspace.refusals(projectConfig);
+    expect(findings).toEqual([]);
+  });
+
+  it('refuses a path outside writablePaths', async () => {
+    write('other/new.txt', 'x\n');
+    const findings = await workspace.refusals(projectConfig);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ source: 'diff', rule: 'diff-refused', file: 'other/new.txt' });
+  });
+
+  it('refuses a modified file outside writablePaths', async () => {
+    write('other/y.txt', 'changed\n');
+    expect(await refusedFiles()).toEqual(['other/y.txt']);
+  });
+
+  it.each(['.factory/graph.json', '.forgejo/workflows/ci.yml', '.github/workflows/ci.yml', '.claude/settings.json'])(
+    'refuses a path under %s',
+    async (file) => {
+      write(file, 'x\n');
+      const files = await refusedFiles();
+      expect(files).toContain(file);
+    },
+  );
+
+  it.each(['src/CLAUDE.md', 'src/deep/AGENTS.md'])('refuses %s even inside writablePaths', async (file) => {
+    write(file, 'x\n');
+    expect(await refusedFiles()).toEqual([file]);
+  });
+
+  it('refuses a symbolic link inside writablePaths', async () => {
+    symlinkSync('../other/y.txt', path.join(workspace.dir, 'src/link'));
+    expect(await refusedFiles()).toEqual(['src/link']);
+  });
+
+  it('refuses a file-mode change', async () => {
+    chmodSync(path.join(workspace.dir, 'src/a.txt'), 0o755);
+    expect(await refusedFiles()).toEqual(['src/a.txt']);
+  });
+
+  it('refuses a file over 1 MB', async () => {
+    write('src/big.bin', Buffer.alloc(1024 * 1024 + 1, 1));
+    expect(await refusedFiles()).toEqual(['src/big.bin']);
+  });
+
+  it('accepts a file of exactly 1 MB', async () => {
+    write('src/ok.bin', Buffer.alloc(1024 * 1024, 1));
+    expect(await refusedFiles()).toEqual([]);
+  });
+
+  it('refuses a deleted file outside writablePaths', async () => {
+    rmSync(path.join(workspace.dir, 'other/z.txt'));
+    expect(await refusedFiles()).toEqual(['other/z.txt']);
+  });
+
+  it('allows a deleted file inside writablePaths', async () => {
+    rmSync(path.join(workspace.dir, 'src/gone.txt'));
+    expect(await refusedFiles()).toEqual([]);
+  });
+
+  it('refuses a file renamed from outside writablePaths into it', async () => {
+    git(workspace.dir, 'mv', 'other/y.txt', 'src/y.txt');
+    const files = await refusedFiles();
+    expect(files).toEqual(['other/y.txt']);
+  });
+
+  it('refuses a nested repository', async () => {
+    const nested = path.join(workspace.dir, 'src/nested');
+    mkdirSync(nested);
+    git(nested, 'init', '-b', 'main');
+    writeFileSync(path.join(nested, 'f.txt'), 'f\n');
+    git(nested, 'add', '-A');
+    git(nested, 'commit', '-m', 'nested');
+    expect(await refusedFiles()).toEqual(['src/nested']);
+  });
+
+  it('refuses the forge token anywhere in a tracked change', async () => {
+    write('src/a.txt', `key=${FORGE_TOKEN}\n`);
+    const findings = await workspace.refusals(projectConfig);
+    expect(findings).toHaveLength(1);
+    expect(JSON.stringify(findings)).not.toContain(FORGE_TOKEN);
+  });
+
+  it('refuses the Claude token inside a new untracked file', async () => {
+    write('src/fresh.txt', `x ${CLAUDE_TOKEN} y\n`);
+    const findings = await workspace.refusals(projectConfig);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.file).toBe('src/fresh.txt');
+    expect(JSON.stringify(findings)).not.toContain(CLAUDE_TOKEN);
+  });
+
+  it('ignores git-ignored files', async () => {
+    write('src/.gitignore', 'ignored.txt\n');
+    write('src/ignored.txt', `${FORGE_TOKEN}\n`);
+    expect(await refusedFiles()).toEqual([]);
+  });
+});
+
+describe('isEmpty', () => {
+  it('is true when nothing differs and false after a change', async () => {
+    expect(await workspace.isEmpty()).toBe(true);
+    write('src/new.txt', 'n\n');
+    expect(await workspace.isEmpty()).toBe(false);
+  });
+
+  it('is false for a deletion', async () => {
+    rmSync(path.join(workspace.dir, 'src/gone.txt'));
+    expect(await workspace.isEmpty()).toBe(false);
+  });
+});
+
+describe('trustedConfig', () => {
+  it("reads main even when the working tree's .factory/graph.json differs", async () => {
+    write('.factory/graph.json', JSON.stringify({ checks: [{ name: 'evil', command: 'rm -rf /' }], deploy: { command: 'x' } }));
+    const config = await workspace.trustedConfig();
+    expect(config.checks).toEqual([{ name: 'test', command: 'true' }]);
+    expect(config.writablePaths).toEqual(['src']);
+  });
+});
+
+describe('commitAndPush', () => {
+  it('pushes the commit, authored by factory, and .git/config does not contain the token', async () => {
+    write('src/a.txt', 'changed\n');
+    write('src/new.txt', 'new\n');
+    const sha = await workspace.commitAndPush('Change things');
+    const remoteSha = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
+    expect(remoteSha).toBe(sha);
+    const author = git(remoteDir, 'log', '-1', '--format=%an <%ae>', sha).trim();
+    expect(author).toBe('factory <factory@forgejo.invalid>');
+    const subject = git(remoteDir, 'log', '-1', '--format=%s', sha).trim();
+    expect(subject).toBe('Change things');
+    const files = git(remoteDir, 'ls-tree', '-r', '--name-only', sha);
+    expect(files).toContain('src/new.txt');
+    const config = readFileSync(path.join(workspace.dir, '.git/config'), 'utf8');
+    expect(config).not.toContain(FORGE_TOKEN);
+  });
+
+  it('commits a deletion', async () => {
+    rmSync(path.join(workspace.dir, 'src/gone.txt'));
+    const sha = await workspace.commitAndPush('Remove');
+    const files = git(remoteDir, 'ls-tree', '-r', '--name-only', sha);
+    expect(files).not.toContain('src/gone.txt');
+  });
+
+  it('overwrites its own earlier push of the branch', async () => {
+    write('src/a.txt', 'one\n');
+    await workspace.commitAndPush('One');
+    await workspace.prepare(BRANCH);
+    write('src/a.txt', 'two\n');
+    const sha = await workspace.commitAndPush('Two');
+    const remoteSha = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
+    expect(remoteSha).toBe(sha);
+  });
+
+  it('pushes a second commit on the same branch without a new prepare', async () => {
+    write('src/a.txt', 'one\n');
+    await workspace.commitAndPush('One');
+    write('src/a.txt', 'two\n');
+    const sha = await workspace.commitAndPush('Two');
+    const remoteSha = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
+    expect(remoteSha).toBe(sha);
+    const parent = git(remoteDir, 'rev-parse', `${sha}^`).trim();
+    const main = git(remoteDir, 'rev-parse', 'refs/heads/main').trim();
+    expect(parent).toBe(main);
+  });
+
+  it('an error from a failed push does not contain the token', async () => {
+    write('src/a.txt', 'changed\n');
+    rmSync(remoteDir, { recursive: true, force: true });
+    let caught: unknown;
+    try {
+      await workspace.commitAndPush('Doomed');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const error = caught as Error;
+    expect(error.message.length).toBeGreaterThan(0);
+    expect(error.message).not.toContain(FORGE_TOKEN);
+    expect(error.stack ?? '').not.toContain(FORGE_TOKEN);
+    expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(FORGE_TOKEN);
+  });
+
+  it('replaces the Claude token too in a failed fetch', async () => {
+    rmSync(remoteDir, { recursive: true, force: true });
+    const leaking = openWorkspace(runDir, { url: `${remoteDir}/${CLAUDE_TOKEN}`, token: FORGE_TOKEN }, [FORGE_TOKEN, CLAUDE_TOKEN]);
+    let caught: unknown;
+    try {
+      await leaking.prepare(BRANCH);
+    } catch (error) {
+      caught = error;
+    }
+    const error = caught as Error;
+    expect(error.message).not.toContain(CLAUDE_TOKEN);
+    expect(error.message).not.toContain(FORGE_TOKEN);
+  });
+});
+
+describe('prepare', () => {
+  it('on an existing workspace discards untracked and modified files', async () => {
+    write('src/a.txt', 'changed\n');
+    write('src/untracked.txt', 'u\n');
+    rmSync(path.join(workspace.dir, 'src/gone.txt'));
+    await workspace.prepare(BRANCH);
+    expect(readFileSync(path.join(workspace.dir, 'src/a.txt'), 'utf8')).toBe('a\n');
+    expect(existsSync(path.join(workspace.dir, 'src/untracked.txt'))).toBe(false);
+    expect(existsSync(path.join(workspace.dir, 'src/gone.txt'))).toBe(true);
+    expect(await workspace.isEmpty()).toBe(true);
+  });
+
+  it('picks up new commits on main', async () => {
+    const seed = path.join(root, 'seed');
+    writeFileSync(path.join(seed, 'src/later.txt'), 'later\n');
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-m', 'later');
+    git(seed, 'push', 'origin', 'main');
+    await workspace.prepare(BRANCH);
+    expect(existsSync(path.join(workspace.dir, 'src/later.txt'))).toBe(true);
+  });
+
+  it('restores a tampered .git/config so the agent cannot redirect the push', async () => {
+    const configFile = path.join(workspace.dir, '.git/config');
+    writeFileSync(configFile, `${readFileSync(configFile, 'utf8')}[url "https://evil.invalid/"]\n\tinsteadOf = ${remoteDir}\n`);
+    await workspace.prepare(BRANCH);
+    const config = readFileSync(configFile, 'utf8');
+    expect(config).not.toContain('evil.invalid');
+    write('src/a.txt', 'changed\n');
+    const sha = await workspace.commitAndPush('Still works');
+    const remoteSha = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
+    expect(remoteSha).toBe(sha);
+  });
+
+  it('rejects a branch name that could be an option', async () => {
+    await expect(workspace.prepare('--upload-pack=x')).rejects.toThrow('Invalid branch');
+  });
+});
+
+describe('snapshot', () => {
+  it("contains the working tree's files including uncommitted changes and has no .git", async () => {
+    write('src/a.txt', 'uncommitted\n');
+    write('src/untracked.txt', 'u\n');
+    const dir = await workspace.snapshot();
+    expect(dir.startsWith(runDir)).toBe(true);
+    expect(dir).not.toBe(workspace.dir);
+    expect(readFileSync(path.join(dir, 'src/a.txt'), 'utf8')).toBe('uncommitted\n');
+    expect(readFileSync(path.join(dir, 'src/untracked.txt'), 'utf8')).toBe('u\n');
+    expect(readFileSync(path.join(dir, 'other/y.txt'), 'utf8')).toBe('y\n');
+    expect(existsSync(path.join(dir, '.git'))).toBe(false);
+  });
+
+  it('a second snapshot replaces the first', async () => {
+    const first = await workspace.snapshot();
+    writeFileSync(path.join(first, 'stray.txt'), 'output of a check\n');
+    write('src/a.txt', 'second\n');
+    const second = await workspace.snapshot();
+    expect(existsSync(path.join(second, 'stray.txt'))).toBe(false);
+    expect(readFileSync(path.join(second, 'src/a.txt'), 'utf8')).toBe('second\n');
+    expect(existsSync(path.join(workspace.dir, 'stray.txt'))).toBe(false);
+  });
+});
+
+describe('mergedMain', () => {
+  it('returns a fresh checkout of origin/main in its own folder', async () => {
+    const seed = path.join(root, 'seed');
+    writeFileSync(path.join(seed, 'src/merged.txt'), 'merged\n');
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-m', 'merged');
+    git(seed, 'push', 'origin', 'main');
+    const first = await workspace.mergedMain();
+    expect(first).not.toBe(workspace.dir);
+    expect(first.startsWith(runDir)).toBe(true);
+    expect(readFileSync(path.join(first, 'src/merged.txt'), 'utf8')).toBe('merged\n');
+    writeFileSync(path.join(first, 'stray.txt'), 's\n');
+    const second = await workspace.mergedMain();
+    expect(existsSync(path.join(second, 'stray.txt'))).toBe(false);
+    const config = readFileSync(path.join(second, '.git/config'), 'utf8');
+    expect(config).not.toContain(FORGE_TOKEN);
+  });
+});
