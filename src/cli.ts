@@ -4,25 +4,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from '@langchain/langgraph';
 import { z } from 'zod';
-import { makeRunAgent } from './agent.js';
-import { runChecks } from './checks.js';
 import { readEnv } from './config.js';
-import type { Env } from './config.js';
-import { runContainer } from './container.js';
-import { makeForge } from './forge.js';
 import { buildGraph } from './graph.js';
 import type { Stages } from './graph.js';
-import { health } from './health.js';
 import { RECURSION_LIMIT } from './limits.js';
-import { isRunId, listRunIds, newRunId, openCheckpointer, promptsDirectory, runDirectory, runExists } from './runs.js';
-import { runShell } from './shell.js';
-import { build } from './stages/build.js';
-import { deploy } from './stages/deploy.js';
-import { gate } from './stages/gate.js';
-import { verify } from './stages/verify.js';
+import { clip, describeError, oneLine, redact } from './redact.js';
+import { acquireLock, isRunId, listRunIds, newRunId, openCheckpointer, runExists } from './runs.js';
+import { guarded, wireStages } from './wire.js';
 import { StageSchema } from './state.js';
-import type { Run, Stage } from './state.js';
-import { openWorkspace } from './workspace.js';
+import type { Run } from './state.js';
 
 export type CliDeps = {
   print: (line: string) => void;
@@ -32,22 +22,9 @@ export type CliDeps = {
   readStdin?: () => Promise<string>;
 };
 
-export type Parts = {
-  makeForge: typeof makeForge;
-  openWorkspace: typeof openWorkspace;
-  makeRunAgent: typeof makeRunAgent;
-  runChecks: typeof runChecks;
-  runContainer: typeof runContainer;
-  runShell: typeof runShell;
-  health: typeof health;
-};
-
-export const realParts: Parts = { makeForge, openWorkspace, makeRunAgent, runChecks, runContainer, runShell, health };
-
 const USAGE = ['usage:', '  factory-graph submit <text | ->', '  factory-graph status [id]', '  factory-graph resume <id> [guidance...]'];
 const DATA_DIR_PATTERN = /^\/[^\s:,]*$/;
 const SECRET_NAMES = ['FORGE_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'];
-const LINE_LIMIT = 400;
 const EXIT_DONE = 0;
 const EXIT_ERROR = 1;
 const EXIT_PAUSED = 2;
@@ -62,79 +39,12 @@ function secretValues(env: Record<string, string | undefined>): string[] {
   return present;
 }
 
-function redact(text: string, secrets: string[]): string {
-  let result = text;
-  for (const secret of secrets) {
-    result = result.split(secret).join('[redacted]');
-  }
-  return result;
-}
-
-function clip(text: string): string {
-  const clipped = text.length > LINE_LIMIT ? `${text.slice(0, LINE_LIMIT)}...` : text;
-  return clipped;
-}
-
-function oneLine(text: string): string {
-  const collapsed = text.replace(/\s+/g, ' ').trim();
-  const clipped = clip(collapsed);
-  return clipped;
-}
-
-function describeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : 'unexpected failure';
-  return message;
-}
-
-export function wireStages(env: Env, runId: string, options: { dataDir: string; parts?: Parts }): Stages {
-  const { dataDir, parts = realParts } = options;
-  const forge = parts.makeForge({ forgeUrl: env.forgeUrl, forgeToken: env.forgeToken, forgeRepo: env.forgeRepo });
-  const remote = { url: `${env.forgeUrl}/${env.forgeRepo}.git`, token: env.forgeToken };
-  const secrets = [env.forgeToken, env.claudeAuth.value];
-  const workspace = parts.openWorkspace(runDirectory(dataDir, runId), remote, secrets);
-  const agent = parts.makeRunAgent({
-    run: parts.runContainer,
-    image: env.agentImage,
-    auth: env.claudeAuth,
-    runId,
-    promptsDir: promptsDirectory(dataDir, runId),
-  });
-  const checks: Parameters<typeof build>[1]['checks'] = (dir, config) =>
-    parts.runChecks(dir, { config, image: env.agentImage, run: parts.runContainer, runId });
-  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-  const now = () => Date.now();
-  const changed = () => workspace.changedFiles();
-  const headSha = (pull: number) => forge.headSha(pull);
-  const stages: Stages = {
-    gate: (state) => gate(state, { agent, workspace }),
-    build: (state) => build(state, { agent, workspace, checks }),
-    verify: (state) => verify(state, { forge, agent, workspace, changed, sleep, now }),
-    deploy: (state) => deploy(state, { forge, workspace, shell: parts.runShell, health: parts.health, sleep, now, headSha }),
-  };
-  return stages;
-}
-
 const INERT: Stages = {
   gate: () => Promise.reject(new Error('inert')),
   build: () => Promise.reject(new Error('inert')),
   verify: () => Promise.reject(new Error('inert')),
   deploy: () => Promise.reject(new Error('inert')),
 };
-
-function reporting(stages: Stages, say: (line: string) => void): Stages {
-  const wrap = (stage: Stage) => async (state: Run) => {
-    try {
-      const result = await stages[stage](state);
-      say(oneLine(`${stage} ${result.outcome}: ${result.reason}`));
-      return result;
-    } catch (error) {
-      say(oneLine(`${stage} again: ${describeError(error)}`));
-      throw error;
-    }
-  };
-  const wrapped: Stages = { gate: wrap('gate'), build: wrap('build'), verify: wrap('verify'), deploy: wrap('deploy') };
-  return wrapped;
-}
 
 function rawEnv(deps: CliDeps): Record<string, string | undefined> {
   const env = deps.env ?? process.env;
@@ -231,16 +141,21 @@ async function submit(args: string[], deps: CliDeps, say: (line: string) => void
   }
   const dataDir = checkedDataDir(deps);
   const runId = newRunId();
-  const stages = reporting(stagesFor(runId, dataDir, deps), say);
+  const stages = guarded(stagesFor(runId, dataDir, deps), { secrets: secretValues(rawEnv(deps)), say });
   say(`run ${runId}`);
-  const code = await withRun(dataDir, runId, async (saver) => {
-    const graph = buildGraph(stages).compile({ checkpointer: saver });
-    const input = { runId, input: { source: 'owner' as const, text, notes: [] as string[] } };
-    const result = await graph.invoke(input, threadConfig(runId));
-    const exit = await finish(result, runId, say);
-    return exit;
-  });
-  return code;
+  const release = await acquireLock(dataDir, runId);
+  try {
+    const code = await withRun(dataDir, runId, async (saver) => {
+      const graph = buildGraph(stages).compile({ checkpointer: saver });
+      const input = { runId, input: { source: 'owner' as const, text, notes: [] as string[] } };
+      const result = await graph.invoke(input, threadConfig(runId));
+      const exit = await finish(result, runId, say);
+      return exit;
+    });
+    return code;
+  } finally {
+    await release();
+  }
 }
 
 async function snapshotOf(dataDir: string, runId: string) {
@@ -269,18 +184,23 @@ async function resume(args: string[], deps: CliDeps, say: (line: string) => void
   if (!runExists(dataDir, runId)) {
     throw new Error(`no such run: ${runId}`);
   }
-  const before = await snapshotOf(dataDir, runId);
-  if (!before.known || !before.paused) {
-    throw new Error(`run ${runId} is not paused`);
+  const release = await acquireLock(dataDir, runId);
+  try {
+    const before = await snapshotOf(dataDir, runId);
+    if (!before.known || !before.paused) {
+      throw new Error(`run ${runId} is not paused`);
+    }
+    const stages = guarded(stagesFor(runId, dataDir, deps), { secrets: secretValues(rawEnv(deps)), say });
+    const code = await withRun(dataDir, runId, async (saver) => {
+      const graph = buildGraph(stages).compile({ checkpointer: saver });
+      const result = await graph.invoke(new Command({ resume: guidance }), threadConfig(runId));
+      const exit = await finish(result, runId, say);
+      return exit;
+    });
+    return code;
+  } finally {
+    await release();
   }
-  const stages = reporting(stagesFor(runId, dataDir, deps), say);
-  const code = await withRun(dataDir, runId, async (saver) => {
-    const graph = buildGraph(stages).compile({ checkpointer: saver });
-    const result = await graph.invoke(new Command({ resume: guidance }), threadConfig(runId));
-    const exit = await finish(result, runId, say);
-    return exit;
-  });
-  return code;
 }
 
 function summaryLine(runId: string, view: Awaited<ReturnType<typeof snapshotOf>>): string {

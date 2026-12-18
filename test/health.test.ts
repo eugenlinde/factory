@@ -31,11 +31,15 @@ describe('health', () => {
     status = code;
     expect(await health(url)).toBe(false);
   });
+});
 
-  it('is false when nothing listens', async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    expect(await health(url)).toBe(false);
-    server = createServer();
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+describe('health with nothing listening', () => {
+  it('is false', async () => {
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const healthy = await health(`http://127.0.0.1:${port}/up`);
+    expect(healthy).toBe(false);
   });
 });

@@ -18,7 +18,7 @@ A small software factory run as one LangGraph.js graph. You hand it a request in
 - gate: an agent reads the request and answers with a requirement (summary, acceptance criteria, assumptions) or with questions.
 - build: an agent changes the work tree; the change is refused if it touches anything outside `writablePaths`; the project's checks run in a container on a snapshot; a green change is committed and pushed.
 - verify: a pull request is opened; required CI checks are awaited while a second agent reviews the diff. Findings send the run back to build.
-- deploy: the pull request is merged (if the head is still the verified commit and it is mergeable), then the project's deploy command runs on the merged main, then an optional health check. A failed deploy runs the rollback command and sends the run back to build.
+- deploy: the pull request is merged (only if the head is still the verified commit and it is mergeable; the merge request itself names that commit), then the project's deploy command runs on the merged main, then an optional health check. A failed deploy runs the rollback command and sends the run back to build.
 - escape: the run pauses with a reason. The pause is stored in the checkpoint; the process may end.
 
 ## Requirements
@@ -96,6 +96,7 @@ Under `DATA_DIR/runs/<id>/` (the id is 12 lowercase letters and digits; the thre
 - `checkpoints.sqlite`: the graph state and the pause
 - `repo`, `git`: the work tree and its git directory
 - `prompts`: prompt files handed to the agent container (outside the work tree)
+- `lock`: present only while a process drives the run
 - `snapshot`, `main`: the exported tree the checks run on, and the clone used to deploy
 
 ## Security boundaries
@@ -112,6 +113,7 @@ Under `DATA_DIR/runs/<id>/` (the id is 12 lowercase letters and digits; the thre
 - Checks run on an export of the committed tree, with no git-ignored folders, so the project's `setup` command must install dependencies.
 - Git runs with a minimal environment, so proxy and custom CA variables (`HTTPS_PROXY`, `SSL_CERT_FILE`) are not passed to it.
 - Whether a Claude subscription token may be used for unattended automation is for the owner to check against Anthropic's terms. An API key is the documented way.
+- A run is driven by one process at a time: `submit` and `resume` hold a `lock` file in the run folder, and a second one fails with `run <id> is already running`. If a process was killed, remove `DATA_DIR/runs/<id>/lock` by hand. `status` takes no lock.
 - One input source: the owner's text. No other trigger.
 - No egress proxy: the agent container has the network access Docker gives it.
 - No queue between runs: parallel runs on one repository are independent and may conflict at merge time (which sends them back to build).

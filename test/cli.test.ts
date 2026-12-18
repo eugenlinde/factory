@@ -1,9 +1,12 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { main, wireStages } from '../src/cli.js';
-import type { CliDeps, Parts } from '../src/cli.js';
+import { main } from '../src/cli.js';
+import type { CliDeps } from '../src/cli.js';
+import { wireStages } from '../src/wire.js';
+import type { Parts } from '../src/wire.js';
 import type { Env } from '../src/config.js';
 import type { Forge } from '../src/forge.js';
 import type { Stages } from '../src/graph.js';
@@ -47,7 +50,8 @@ const deps = (over: Partial<CliDeps> = {}): CliDeps => ({
 
 const runIdOf = (): string => {
   const line = lines.find((entry) => entry.startsWith('run '));
-  return line?.slice(4) ?? '';
+  const id = line?.slice(4) ?? '';
+  return id;
 };
 
 beforeEach(() => {
@@ -193,6 +197,110 @@ describe('resume', () => {
   });
 });
 
+describe('secrets in stage output', () => {
+  const checkpointBytes = (id: string): string => {
+    const bytes = readFileSync(path.join(dataDir, 'runs', id, 'checkpoints.sqlite'));
+    const text = bytes.toString('latin1');
+    return text;
+  };
+
+  it('a thrown error with the token is stored and shown redacted, also by status without secrets', async () => {
+    const boom = new Error(`failed with ${FORGE_TOKEN}`);
+    const { stages } = fakeStages({ gate: [boom] });
+    const code = await main(['submit', 'do it'], deps({ stages: () => stages, env: { FORGE_TOKEN } }));
+    expect(code).toBe(2);
+    const id = runIdOf();
+    lines = [];
+    await main(['status', id], deps({ env: {} }));
+    await main(['status'], deps({ env: {} }));
+    const shown = lines.join('\n');
+    expect(shown).not.toContain(FORGE_TOKEN);
+    expect(shown).toContain('[redacted]');
+    expect(checkpointBytes(id)).not.toContain(FORGE_TOKEN);
+  });
+
+  it('a returned finding and reason with the token are stored redacted', async () => {
+    const leaky = {
+      source: 'checks' as const,
+      rule: 'check-failed',
+      file: null,
+      line: null,
+      what: `unit ${CLAUDE_TOKEN}`,
+      why: `output ${FORGE_TOKEN}`,
+    };
+    const { stages } = fakeStages({ gate: [{ outcome: 'done', reason: `ok ${FORGE_TOKEN}`, requirement }], build: [{ outcome: 'back', reason: `r ${CLAUDE_TOKEN}`, findings: [leaky] }] });
+    const env = { FORGE_TOKEN, ANTHROPIC_API_KEY: CLAUDE_TOKEN };
+    await main(['submit', 'do it'], deps({ stages: () => stages, env }));
+    const id = runIdOf();
+    lines = [];
+    await main(['status', id], deps({ env: {} }));
+    const shown = lines.join('\n');
+    const stored = checkpointBytes(id);
+    for (const secret of [FORGE_TOKEN, CLAUDE_TOKEN]) {
+      expect(shown).not.toContain(secret);
+      expect(stored).not.toContain(secret);
+    }
+    expect(shown).toContain('finding: checks/check-failed unit [redacted]');
+  });
+});
+
+describe('the run lock', () => {
+  it('a second process on a locked run gets a clean error and exit 1', async () => {
+    const first = fakeStages({ gate: [{ outcome: 'red', reason: 'which?' }] });
+    await main(['submit', 'do it'], deps({ stages: () => first.stages }));
+    const id = runIdOf();
+    const lock = path.join(dataDir, 'runs', id, 'lock');
+    writeFileSync(lock, '');
+    lines = [];
+    const second = fakeStages();
+    const code = await main(['resume', id, 'x'], deps({ stages: () => second.stages }));
+    expect(code).toBe(1);
+    expect(lines).toEqual([`error: run ${id} is already running`]);
+    expect(second.calls.gate).toBe(0);
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it('is gone after a normal submit, a pause, a resume and a failed resume', async () => {
+    const first = fakeStages({ gate: [{ outcome: 'red', reason: 'which?' }] });
+    await main(['submit', 'do it'], deps({ stages: () => first.stages }));
+    const id = runIdOf();
+    const lock = path.join(dataDir, 'runs', id, 'lock');
+    expect(existsSync(lock)).toBe(false);
+    await main(['resume', id, 'a'], deps({ stages: () => fakeStages().stages }));
+    expect(existsSync(lock)).toBe(false);
+    await main(['resume', id, 'again'], deps({ stages: () => fakeStages().stages }));
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('status takes no lock and works while a run is locked', async () => {
+    const { stages } = fakeStages();
+    await main(['submit', 'do it'], deps({ stages: () => stages }));
+    const id = runIdOf();
+    writeFileSync(path.join(dataDir, 'runs', id, 'lock'), '');
+    lines = [];
+    const code = await main(['status', id], deps());
+    expect(code).toBe(0);
+  });
+});
+
+describe('checkpoint durability', () => {
+  it('a second, separately opened database sees the pause of the first and resumes it', async () => {
+    const first = fakeStages({ gate: [{ outcome: 'red', reason: 'which table?' }] });
+    const firstCode = await main(['submit', 'do it'], deps({ stages: () => first.stages }));
+    expect(firstCode).toBe(2);
+    const id = runIdOf();
+    const reader = SqliteSaver.fromConnString(path.join(dataDir, 'runs', id, 'checkpoints.sqlite'));
+    const tuple = await reader.getTuple({ configurable: { thread_id: id } });
+    reader.db.close();
+    expect(tuple?.checkpoint).toBeDefined();
+    expect(tuple?.pendingWrites?.length).toBeGreaterThan(0);
+    const second = fakeStages();
+    const secondCode = await main(['resume', id, 'goals'], deps({ stages: () => second.stages }));
+    expect(secondCode).toBe(0);
+    expect(second.seen[0]?.input.notes).toEqual(['goals']);
+  });
+});
+
 describe('run ids', () => {
   it.each(['../x', 'a/b', '..', 'ABCDEF', 'abc', 'abcdefghijklm', 'abc def'])('%s is refused before the filesystem is touched', async (id) => {
     const { stages } = fakeStages();
@@ -221,7 +329,8 @@ describe('status', () => {
     const second = runIdOf();
     expect(second).not.toBe(first);
     const folders = readdirSync(path.join(dataDir, 'runs')).sort();
-    expect(folders).toEqual([first, second].sort());
+    const expected = [first, second].sort();
+    expect(folders).toEqual(expected);
     expect(existsSync(path.join(dataDir, 'runs', first, 'checkpoints.sqlite'))).toBe(true);
     expect(existsSync(path.join(dataDir, 'runs', second, 'checkpoints.sqlite'))).toBe(true);
     lines = [];
@@ -255,7 +364,8 @@ describe('status', () => {
     expect(lines).toContain('requirement: Add a goal');
     expect(lines).toContain('finding: ci/ci-failed lint');
     expect(lines.some((line) => line.startsWith('rounds: '))).toBe(true);
-    expect(readdirSync(path.join(dataDir, 'runs', id)).sort()).toEqual(before);
+    const after = readdirSync(path.join(dataDir, 'runs', id)).sort();
+    expect(after).toEqual(before);
   });
 
   it('with no runs prints nothing and exits 0', async () => {
@@ -340,7 +450,8 @@ describe('wireStages', () => {
     const text = JSON.stringify(calls[0]);
     expect(text).not.toContain(FORGE_TOKEN);
     expect(text).not.toContain(CLAUDE_TOKEN);
-    expect(Object.keys(calls[0]?.[1] as object).sort()).toEqual(['config', 'image', 'run', 'runId']);
+    const keys = Object.keys(calls[0]?.[1] as object).sort();
+    expect(keys).toEqual(['config', 'image', 'run', 'runId']);
   });
 
   it('binds verify to the workspace changed files and deploy to the forge head sha', async () => {

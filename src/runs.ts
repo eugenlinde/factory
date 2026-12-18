@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir } from 'node:fs/promises';
+import { mkdir, open, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 
@@ -55,4 +55,22 @@ export async function openCheckpointer(dataDir: string, id: string): Promise<Sql
   await mkdir(runDirectory(dataDir, id), { recursive: true, mode: 0o700 });
   const saver = SqliteSaver.fromConnString(checkpointFile(dataDir, id));
   return saver;
+}
+
+export async function acquireLock(dataDir: string, id: string): Promise<() => Promise<void>> {
+  const directory = runDirectory(dataDir, id);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, 'lock');
+  let handle;
+  try {
+    handle = await open(file, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(`run ${id} is already running`);
+    }
+    throw error;
+  }
+  await handle.close();
+  const release = () => rm(file, { force: true });
+  return release;
 }

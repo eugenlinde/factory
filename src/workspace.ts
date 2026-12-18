@@ -3,6 +3,7 @@ import { lstat, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parseProjectConfig } from './config.js';
 import type { ProjectConfig } from './config.js';
+import { redact } from './redact.js';
 import type { Finding } from './state.js';
 
 export type Remote = { url: string; token: string };
@@ -51,14 +52,6 @@ const SAFE_CONFIG = [
 ];
 const INHERITED_ENV = ['PATH', 'HOME', 'LANG'];
 const AUTHOR = { name: 'factory', email: 'factory@forgejo.invalid' };
-
-function redact(text: string, secrets: string[]): string {
-  let result = text;
-  for (const secret of secrets) {
-    result = result.split(secret).join('[redacted]');
-  }
-  return result;
-}
 
 function normaliseWritable(entry: string): string {
   const normalised = path.posix.normalize(entry);
