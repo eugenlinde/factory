@@ -68,7 +68,7 @@ stacks/node-web/
   app/                 the starting app, product-neutral
   rules.md             code rules for this stack, put into the app repo's CLAUDE.md and the agents' prompts
   ci.yml               the CI workflow for this stack
-  compose.env          extra environment for the app container (NODE_USE_ENV_PROXY=1)
+  po.md                the stack's facts for the PO's instructions
 template/              what every app repo gets, whatever the stack: CLAUDE.md frame, .factory/ config and prompts
 ```
 
