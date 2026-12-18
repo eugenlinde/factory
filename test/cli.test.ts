@@ -368,6 +368,26 @@ describe('status', () => {
     expect(after).toEqual(before);
   });
 
+  it('with an id says undeployed when merged work waits for a deploy', async () => {
+    const change = { branch: 'b', sha: 's', pull: 7 };
+    const failed = { source: 'deploy' as const, rule: 'deploy-failed', file: null, line: null, what: 'deploy command failed', why: 'x' };
+    const { stages } = fakeStages({
+      build: [{ outcome: 'done', reason: 'ok', change }],
+      deploy: [{ outcome: 'back', reason: 'deploy command failed', change, findings: [failed], merged: true }],
+    });
+    await main(['submit', 'do it'], deps({ stages: () => stages }));
+    const id = runIdOf();
+    lines = [];
+    await main(['status', id], deps());
+    expect(lines).toContain('undeployed');
+    const { stages: clean } = fakeStages();
+    await main(['submit', 'other'], deps({ stages: () => clean }));
+    const other = runIdOf();
+    lines = [];
+    await main(['status', other], deps());
+    expect(lines).not.toContain('undeployed');
+  });
+
   it('with no runs prints nothing and exits 0', async () => {
     const code = await main(['status'], deps());
     expect(code).toBe(0);
@@ -400,7 +420,7 @@ function fakeParts() {
     ciState: vi.fn(async () => ({ state: 'success' as const, failed: [] })),
     mergeable: vi.fn(async () => true),
     merge: vi.fn(async () => ({ merged: true, reason: '' })),
-    headSha: vi.fn(async () => sha),
+    pull: vi.fn(async () => ({ merged: false, headSha: sha })),
   };
   const { workspace } = fakeWorkspace({ changedFiles: vi.fn(async () => ['src/a.ts']) });
   const review = fakeAgent({ ok: true, value: { reviewed: true, summary: 's', findings: [] } });
@@ -454,7 +474,7 @@ describe('wireStages', () => {
     expect(keys).toEqual(['config', 'image', 'run', 'runId']);
   });
 
-  it('binds verify to the workspace changed files and deploy to the forge head sha', async () => {
+  it('binds verify to the workspace changed files and deploy to the forge pull state', async () => {
     const { parts, workspace, forge } = fakeParts();
     const stages = wireStages(env, 'abcdefabcdef', { dataDir: '/data', parts });
     const change = { branch: 'factory/abcdefabcdef-1', sha: 'a'.repeat(40), pull: null };
@@ -462,7 +482,7 @@ describe('wireStages', () => {
     expect(verified.outcome).toBe('done');
     expect(workspace.changedFiles).toHaveBeenCalled();
     const deployed = await stages.deploy(runState({ requirement, change: { ...change, pull: 7 } }));
-    expect(forge.headSha).toHaveBeenCalledWith(7);
+    expect(forge.pull).toHaveBeenCalledWith(7);
     expect(deployed.reason).toBe('pull request head moved');
   });
 });

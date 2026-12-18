@@ -234,20 +234,23 @@ describe('mergeable', () => {
   });
 });
 
-describe('headSha', () => {
-  it('reads the head sha of a pull', async () => {
-    answers[`GET ${API}/pulls/9`] = { status: 200, body: { head: { sha: SHA } } };
-    const sha = await forge().headSha(9);
-    expect(sha).toBe(SHA);
+describe('pull', () => {
+  it('reads the head sha and the merged flag of a pull', async () => {
+    answers[`GET ${API}/pulls/9`] = { status: 200, body: { head: { sha: SHA }, merged: false } };
+    answers[`GET ${API}/pulls/10`] = { status: 200, body: { head: { sha: SHA }, merged: true } };
+    const open = await forge().pull(9);
+    const merged = await forge().pull(10);
+    expect(open).toEqual({ merged: false, headSha: SHA });
+    expect(merged).toEqual({ merged: true, headSha: SHA });
   });
 
   it('rejects a sha that is not 40 hex characters', async () => {
     answers[`GET ${API}/pulls/9`] = { status: 200, body: { head: { sha: 'nope' } } };
-    await expect(forge().headSha(9)).rejects.toThrow('Unexpected forge response');
+    await expect(forge().pull(9)).rejects.toThrow('Unexpected forge response');
   });
 
   it('rejects an invalid pull number', async () => {
-    await expect(forge().headSha(0)).rejects.toThrow('Invalid pull number');
+    await expect(forge().pull(0)).rejects.toThrow('Invalid pull number');
   });
 });
 

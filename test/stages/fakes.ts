@@ -26,6 +26,7 @@ export function run(over: Partial<Run> = {}): Run {
     last: null,
     guidance: [],
     status: 'running',
+    undeployed: false,
     ...over,
   };
   return state;

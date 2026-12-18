@@ -29,25 +29,32 @@ function escaped(stage: Stage, reason: string): Run['last'] {
   return last;
 }
 
+function afterMerge(state: Run, result: StageResult): Partial<Run> {
+  if (result.merged !== true) {
+    const none: Partial<Run> = {};
+    return none;
+  }
+  const merges = state.change === null ? state.merges : state.merges + 1;
+  const update: Partial<Run> = { merges, change: null, undeployed: true };
+  return update;
+}
+
 function advanceBack(state: Run, stage: Stage, result: StageResult): Partial<Run> {
   const print = fingerprint(result.findings ?? []);
-  const afterMerge: Partial<Run> = result.merged
-    ? { merges: state.merges + 1, change: null }
-    : {};
   if (state.rounds.builds >= MAX_BUILD_PASSES) {
     const last = escaped(stage, `limit: ${MAX_BUILD_PASSES} build passes`);
-    const update = { ...afterMerge, last };
+    const update = { last };
     return update;
   }
   if (state.seen.includes(print)) {
     const last = escaped(stage, 'no progress: the same findings again');
-    const update = { ...afterMerge, last };
+    const update = { last };
     return update;
   }
   const rounds = { builds: state.rounds.builds + 1, tries: 0 };
   const seen = [...state.seen, print];
   const last = { stage, outcome: result.outcome, reason: result.reason };
-  const update = { ...afterMerge, rounds, seen, last };
+  const update = { rounds, seen, last };
   return update;
 }
 
@@ -68,7 +75,7 @@ function advanceDone(state: Run, stage: Stage, result: StageResult): Partial<Run
   const builds = stage === 'gate' ? 1 : state.rounds.builds;
   const rounds = { builds, tries: 0 };
   const last = { stage, outcome: result.outcome, reason: result.reason };
-  const finished: Partial<Run> = stage === 'deploy' ? { status: 'done' } : {};
+  const finished: Partial<Run> = stage === 'deploy' ? { status: 'done', undeployed: false } : {};
   const update = { ...finished, rounds, last };
   return update;
 }
@@ -83,7 +90,9 @@ export function advance(state: Run, stage: Stage, result: StageResult): Partial<
     red: () => plain,
     escape: () => plain,
   };
-  const update = { ...carry, ...handlers[result.outcome]() };
+  const routed = handlers[result.outcome]();
+  const merged = afterMerge(state, result);
+  const update = { ...carry, ...routed, ...merged };
   return update;
 }
 

@@ -1,9 +1,13 @@
 import { Command, MemorySaver } from '@langchain/langgraph';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { Forge } from '../src/forge.js';
 import { buildGraph } from '../src/graph.js';
 import type { Pause, Stages } from '../src/graph.js';
 import { MAX_BUILD_PASSES, RECURSION_LIMIT } from '../src/limits.js';
+import type { RunShell, ShellResult } from '../src/shell.js';
+import { deploy } from '../src/stages/deploy.js';
 import type { Finding, Run, Stage, StageResult } from '../src/state.js';
+import { fakeWorkspace } from './stages/fakes.js';
 
 const finding = (what: string): Finding => ({
   source: 'checks',
@@ -141,5 +145,38 @@ describe('graph', () => {
     expect(secondBuild?.change).toBeNull();
     expect(result.merges).toBe(1);
     expect(result.status).toBe('done');
+  });
+
+  it('a merged deploy that keeps failing escapes, and resume deploys the merged main without a second merge', async () => {
+    const sha = 'c'.repeat(40);
+    const change = { branch: 'b', sha, pull: 1 };
+    const { stages, calls } = fakes({ build: [{ outcome: 'done', reason: 'ok', change }] });
+    const forge: Forge = {
+      openPull: vi.fn(async () => 1),
+      setPullBody: vi.fn(async () => undefined),
+      ciState: vi.fn(async () => ({ state: 'success' as const, failed: [] })),
+      mergeable: vi.fn(async () => true),
+      merge: vi.fn(async () => ({ merged: true, reason: '' })),
+      pull: vi.fn(async () => ({ merged: false, headSha: sha })),
+    };
+    const failing: ShellResult = { exitCode: 1, output: 'down', timedOut: false };
+    const replies: ShellResult[] = [failing, failing, failing];
+    const shell: RunShell = vi.fn(async () => replies.shift() ?? { exitCode: 0, output: 'up', timedOut: false });
+    const { workspace } = fakeWorkspace();
+    const deps = { forge, workspace, shell, health: async () => true, sleep: async () => undefined, now: () => 0 };
+    const deployed = { ...stages, deploy: (state: Run) => deploy(state, deps) };
+    const { config, input } = start('undeployed');
+    const graph = compiled(deployed);
+    const paused = await graph.invoke(input, config);
+    expect(pauseOf(paused)?.stage).toBe('deploy');
+    expect(paused.undeployed).toBe(true);
+    expect(paused.change).toBeNull();
+    const merges = vi.mocked(forge.merge).mock.calls.length;
+    replies.length = 0;
+    const result = await graph.invoke(new Command({ resume: 'the host is back' }), config);
+    expect(result.status).toBe('done');
+    expect(result.undeployed).toBe(false);
+    expect(vi.mocked(forge.merge).mock.calls.length).toBe(merges);
+    expect(calls.build).toBe(merges);
   });
 });

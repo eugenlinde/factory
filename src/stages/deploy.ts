@@ -11,7 +11,6 @@ export type DeployDeps = {
   health: (url: string) => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
-  headSha: (pull: number) => Promise<string>;
 };
 
 type DeployConfig = { command: string; rollback: string | null; healthUrl: string | null };
@@ -70,7 +69,7 @@ async function restore(config: DeployConfig, cwd: string, deps: DeployDeps): Pro
   }
 }
 
-function failedAfterMerge(what: string, why: string, change: Change): StageResult {
+function failedAfterMerge(what: string, why: string, change: Run['change']): StageResult {
   const finding: Finding = { source: 'deploy', rule: 'deploy-failed', file: null, line: null, what, why };
   const back: StageResult = { outcome: 'back', reason: what, change, findings: [finding], merged: true };
   return back;
@@ -94,16 +93,12 @@ async function runDeploy(config: DeployConfig, cwd: string, deps: DeployDeps): P
   return null;
 }
 
-async function deployMerged(change: Change, config: DeployConfig, deps: DeployDeps): Promise<StageResult> {
+async function deployMerged(change: Run['change'], config: DeployConfig, deps: DeployDeps): Promise<StageResult> {
   let cwd: string;
   try {
     cwd = await deps.workspace.mergedMain();
   } catch {
-    const unprepared = failedAfterMerge(
-      'deploy could not run',
-      'the merged main could not be checked out\nprevious version restored: not needed',
-      change,
-    );
+    const unprepared: StageResult = { outcome: 'again', reason: 'the merged main could not be checked out', change, merged: true };
     return unprepared;
   }
   let failure: { what: string; output: string } | null;
@@ -122,16 +117,12 @@ async function deployMerged(change: Change, config: DeployConfig, deps: DeployDe
   return back;
 }
 
-export async function deploy(state: Run, deps: DeployDeps): Promise<StageResult> {
-  const change = state.change;
-  if (change === null || change.pull === null) {
-    const nothing = again('no pull request to merge', change);
-    return nothing;
+async function mergePull(change: Change, pull: number, deps: DeployDeps): Promise<StageResult | null> {
+  const current = await deps.forge.pull(pull);
+  if (current.merged) {
+    return null;
   }
-  const pull = change.pull;
-  const config = (await deps.workspace.trustedConfig()).deploy;
-  const head = await deps.headSha(pull);
-  if (head !== change.sha) {
+  if (current.headSha !== change.sha) {
     const moved = mergeBack('pull request head moved', change, mergeFinding('head-moved', 'the pull request head is not the verified commit'));
     return moved;
   }
@@ -144,6 +135,25 @@ export async function deploy(state: Run, deps: DeployDeps): Promise<StageResult>
   if (!merge.merged) {
     const refused = again(`merge refused: ${merge.reason}`, change);
     return refused;
+  }
+  return null;
+}
+
+export async function deploy(state: Run, deps: DeployDeps): Promise<StageResult> {
+  const change = state.change;
+  if (change === null && state.undeployed) {
+    const config = (await deps.workspace.trustedConfig()).deploy;
+    const redeployed = await deployMerged(null, config, deps);
+    return redeployed;
+  }
+  if (change === null || change.pull === null) {
+    const nothing = again('no pull request to merge', change);
+    return nothing;
+  }
+  const config = (await deps.workspace.trustedConfig()).deploy;
+  const stopped = await mergePull(change, change.pull, deps);
+  if (stopped !== null) {
+    return stopped;
   }
   const result = await deployMerged(change, config, deps);
   return result;

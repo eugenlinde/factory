@@ -13,6 +13,7 @@ type Setup = {
   mergeable?: boolean;
   merged?: { merged: boolean; reason: string };
   head?: string;
+  alreadyMerged?: boolean;
   shell?: (ShellResult | Error)[];
   mergedMainFails?: boolean;
   health?: (url: string) => Promise<boolean>;
@@ -26,7 +27,7 @@ function setup(over: Setup = {}) {
     ciState: vi.fn(async () => ({ state: 'success' as const, failed: [] })),
     mergeable: vi.fn(async () => over.mergeable ?? true),
     merge: vi.fn(async () => over.merged ?? { merged: true, reason: '' }),
-    headSha: vi.fn(async () => 'a'.repeat(40)),
+    pull: vi.fn(async () => ({ merged: over.alreadyMerged ?? false, headSha: over.head ?? change.sha })),
   };
   const replies = [...(over.shell ?? [ok])];
   const commands: { command: string; cwd: string; timeoutMs: number }[] = [];
@@ -57,8 +58,7 @@ function setup(over: Setup = {}) {
     clock += ms;
   });
   const health = vi.fn(over.health ?? (async () => true));
-  const headSha = vi.fn(async () => over.head ?? change.sha);
-  const deps = { forge, workspace, shell, health, sleep, now: () => clock, headSha };
+  const deps = { forge, workspace, shell, health, sleep, now: () => clock };
   const fake = { forge, deps, commands, sleep, health, calls };
   return fake;
 }
@@ -208,14 +208,40 @@ describe('deploy', () => {
     expect(why.length).toBe(4000 + '\nprevious version restored: yes'.length);
   });
 
-  it('a throw while checking out the merged main is back with merged true and runs no rollback', async () => {
+  it('a throw while checking out the merged main is again with merged true, no finding and no rollback', async () => {
     const { deps, commands } = setup({ mergedMainFails: true });
     const result = await deploy(run({ change }), deps);
+    expect(result).toEqual({ outcome: 'again', reason: 'the merged main could not be checked out', change, merged: true });
+    expect(commands).toEqual([]);
+  });
+
+  it('with no change but undeployed merged work it deploys main without merging', async () => {
+    const { deps, forge, commands } = setup();
+    const result = await deploy(run({ change: null, undeployed: true }), deps);
+    expect(result).toEqual({ outcome: 'done', reason: 'deployed', change: null });
+    expect(forge.pull).not.toHaveBeenCalled();
+    expect(forge.mergeable).not.toHaveBeenCalled();
+    expect(forge.merge).not.toHaveBeenCalled();
+    expect(commands).toEqual([{ command: 'make deploy', cwd: '/work/main', timeoutMs: DEPLOY_TIMEOUT_MS }]);
+  });
+
+  it('with no change but undeployed merged work a failed deploy is back with merged true', async () => {
+    const { deps, forge } = setup({ shell: [failed, ok] });
+    const result = await deploy(run({ change: null, undeployed: true }), deps);
     expect(result.outcome).toBe('back');
     expect(result.merged).toBe(true);
-    expect(result.findings?.[0]?.what).toBe('deploy could not run');
-    expect(result.findings?.[0]?.why).toBe('the merged main could not be checked out\nprevious version restored: not needed');
-    expect(commands).toEqual([]);
+    expect(result.findings?.[0]?.what).toBe('deploy command failed');
+    expect(forge.merge).not.toHaveBeenCalled();
+  });
+
+  it('a pull that is already merged is not merged again and is deployed', async () => {
+    const { deps, forge, commands } = setup({ alreadyMerged: true, head: 'f'.repeat(40) });
+    const result = await deploy(run({ change }), deps);
+    expect(result).toEqual({ outcome: 'done', reason: 'deployed', change });
+    expect(forge.pull).toHaveBeenCalledWith(7);
+    expect(forge.mergeable).not.toHaveBeenCalled();
+    expect(forge.merge).not.toHaveBeenCalled();
+    expect(commands).toHaveLength(1);
   });
 
   it('a deploy command that throws is back with merged true and runs the rollback', async () => {

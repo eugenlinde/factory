@@ -234,6 +234,9 @@ async function status(args: string[], deps: CliDeps, say: (line: string) => void
   const rounds = values.rounds;
   say(`rounds: ${rounds?.builds ?? 0} builds, ${rounds?.tries ?? 0} tries`);
   say(`pull: ${values.change?.pull ?? 'none'}`);
+  if (values.undeployed === true) {
+    say('undeployed');
+  }
   say(oneLine(`requirement: ${values.requirement?.summary ?? 'none'}`));
   for (const finding of values.findings ?? []) {
     say(oneLine(`finding: ${finding.source}/${finding.rule} ${finding.what}`));

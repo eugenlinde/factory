@@ -23,6 +23,7 @@ const run = (over: Partial<Run> = {}): Run => ({
   last: null,
   guidance: [],
   status: 'running',
+  undeployed: false,
   ...over,
 });
 
@@ -116,6 +117,38 @@ describe('routing', () => {
     expect(after.last?.outcome).toBe('escape');
     expect(after.change).toBeNull();
     expect(after.merges).toBe(1);
+  });
+
+  it('a merged back marks main as undeployed and clears the change', () => {
+    const change = { branch: 'b', sha: 'abc', pull: 4 };
+    const state = run({ change });
+    const after = apply(state, advance(state, 'deploy', { outcome: 'back', reason: 'down', change, findings: [finding('d')], merged: true }));
+    expect(after.undeployed).toBe(true);
+    expect(after.change).toBeNull();
+  });
+
+  it('a merged again marks main as undeployed, clears the change and repeats deploy', () => {
+    const change = { branch: 'b', sha: 'abc', pull: 4 };
+    const state = run({ change });
+    const after = apply(state, advance(state, 'deploy', { outcome: 'again', reason: 'checkout', change, merged: true }));
+    expect(after.undeployed).toBe(true);
+    expect(after.change).toBeNull();
+    expect(after.merges).toBe(1);
+    expect(next(after)).toBe('deploy');
+  });
+
+  it('a merged result without a change does not count another merge', () => {
+    const state = run({ change: null, undeployed: true, merges: 1 });
+    const after = apply(state, advance(state, 'deploy', { outcome: 'back', reason: 'down', change: null, findings: [finding('d')], merged: true }));
+    expect(after.merges).toBe(1);
+    expect(after.undeployed).toBe(true);
+  });
+
+  it('a deploy done clears undeployed', () => {
+    const state = run({ undeployed: true });
+    const after = apply(state, advance(state, 'deploy', { outcome: 'done', reason: 'deployed', change: null }));
+    expect(after.undeployed).toBe(false);
+    expect(after.status).toBe('done');
   });
 
   it('red from the gate goes to escape', () => {

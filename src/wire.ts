@@ -45,12 +45,11 @@ export function wireStages(env: Env, runId: string, options: { dataDir: string; 
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const now = () => Date.now();
   const changed = () => workspace.changedFiles();
-  const headSha = (pull: number) => forge.headSha(pull);
   const stages: Stages = {
     gate: (state) => gate(state, { agent, workspace }),
     build: (state) => build(state, { agent, workspace, checks }),
     verify: (state) => verify(state, { forge, agent, workspace, changed, sleep, now }),
-    deploy: (state) => deploy(state, { forge, workspace, shell: parts.runShell, health: parts.health, sleep, now, headSha }),
+    deploy: (state) => deploy(state, { forge, workspace, shell: parts.runShell, health: parts.health, sleep, now }),
   };
   return stages;
 }

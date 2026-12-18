@@ -8,8 +8,10 @@ export type Forge = {
   ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: string[] }>;
   mergeable(pull: number): Promise<boolean>;
   merge(pull: number, sha: string): Promise<{ merged: boolean; reason: string }>;
-  headSha(pull: number): Promise<string>;
+  pull(pull: number): Promise<PullState>;
 };
+
+export type PullState = { merged: boolean; headSha: string };
 
 type Reply = { status: number; json: unknown };
 
@@ -203,9 +205,9 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
     return done;
   }
 
-  async function headSha(pull: number): Promise<string> {
-    checkPull(pull);
-    const path = `/pulls/${pull}`;
+  async function pull(number: number): Promise<PullState> {
+    checkPull(number);
+    const path = `/pulls/${number}`;
     const reply = await request('GET', path);
     const record = asRecord(expectOk(reply, 'GET', path));
     const head = asRecord(record.head);
@@ -213,9 +215,10 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
     if (typeof sha !== 'string' || !SHA_PATTERN.test(sha)) {
       throw new Error('Unexpected forge response');
     }
-    return sha;
+    const state: PullState = { merged: record.merged === true, headSha: sha };
+    return state;
   }
 
-  const forge: Forge = { openPull, setPullBody, ciState, mergeable, merge, headSha };
+  const forge: Forge = { openPull, setPullBody, ciState, mergeable, merge, pull };
   return forge;
 }

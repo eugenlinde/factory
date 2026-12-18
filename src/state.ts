@@ -70,6 +70,7 @@ export const State = new StateSchema({
   last: LastSchema.nullable().default(null),
   guidance: z.array(z.string()).default(() => []),
   status: z.enum(['running', 'done']).default('running'),
+  undeployed: z.boolean().default(false),
 });
 
 export type Run = typeof State.State;
