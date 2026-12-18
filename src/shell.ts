@@ -56,6 +56,7 @@ export const runShell: RunShell = (command, options) => {
       finish(127);
     });
     child.on('exit', (code) => {
+      clearTimeout(timer);
       grace = setTimeout(() => finish(code ?? 1), DRAIN_GRACE_MS);
     });
     child.on('close', (code) => {

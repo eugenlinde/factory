@@ -84,10 +84,12 @@ function commandFailed(result: ShellResult): boolean {
 async function runDeploy(config: DeployConfig, cwd: string, deps: DeployDeps): Promise<{ what: string; output: string } | null> {
   const ran = await deps.shell(config.command, { cwd, timeoutMs: DEPLOY_TIMEOUT_MS });
   if (commandFailed(ran)) {
-    return { what: 'deploy command failed', output: ran.output };
+    const commandFailure = { what: 'deploy command failed', output: ran.output };
+    return commandFailure;
   }
   if (config.healthUrl !== null && !(await waitForHealth(config.healthUrl, deps))) {
-    return { what: 'health check failed', output: ran.output };
+    const healthFailure = { what: 'health check failed', output: ran.output };
+    return healthFailure;
   }
   return null;
 }

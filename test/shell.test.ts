@@ -1,9 +1,17 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runShell } from '../src/shell.js';
+
+function stopBackground(pidFile: string): void {
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  try {
+    process.kill(pid);
+  } catch {
+    return;
+  }
+}
 
 const options = { cwd: process.cwd(), timeoutMs: 10_000 };
 
@@ -48,12 +56,27 @@ describe('runShell', () => {
   });
 
   it('a command that exits 0 and leaves a background process holding the pipe still resolves', async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), 'shell-')), 'pid');
     const started = Date.now();
-    const result = await runShell('(sleep 31) & echo started; exit 0', options);
-    const elapsed = Date.now() - started;
-    spawnSync('pkill', ['-f', 'sleep 31']);
-    expect(result).toEqual({ exitCode: 0, output: 'started\n', timedOut: false });
-    expect(elapsed).toBeLessThan(2000);
+    try {
+      const result = await runShell(`sleep 31 & echo $! > ${pidFile}; echo started; exit 0`, options);
+      const elapsed = Date.now() - started;
+      expect(result).toEqual({ exitCode: 0, output: 'started\n', timedOut: false });
+      expect(elapsed).toBeLessThan(2000);
+    } finally {
+      stopBackground(pidFile);
+    }
+  });
+
+  it('a timeout shorter than the drain grace does not mark a command that already exited', async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), 'shell-')), 'pid');
+    try {
+      const result = await runShell(`sleep 31 & echo $! > ${pidFile}; exit 0`, { cwd: process.cwd(), timeoutMs: 200 });
+      expect(result.exitCode).toBe(0);
+      expect(result.timedOut).toBe(false);
+    } finally {
+      stopBackground(pidFile);
+    }
   });
 
   it("child does not see FORGE_TOKEN, the Claude token or the API key", async () => {
