@@ -415,6 +415,22 @@ describe('prepare', () => {
   });
 });
 
+describe('changedFiles', () => {
+  it('lists the paths of the committed change and nothing uncommitted', async () => {
+    write('src/a.txt', 'changed\n');
+    write('src/new file.txt', 'new\n');
+    await workspace.commitAndPush('Change');
+    write('src/uncommitted.txt', 'later\n');
+    const files = await workspace.changedFiles();
+    expect([...files].sort()).toEqual(['src/a.txt', 'src/new file.txt']);
+  });
+
+  it('is empty when nothing is committed', async () => {
+    const files = await workspace.changedFiles();
+    expect(files).toEqual([]);
+  });
+});
+
 describe('snapshot', () => {
   it('snapshot contains an uncommitted change inside a writable path', async () => {
     write('src/a.txt', 'uncommitted\n');

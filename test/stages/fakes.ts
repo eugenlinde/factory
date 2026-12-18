@@ -67,6 +67,7 @@ export function fakeWorkspace(over: Partial<Workspace> = {}) {
     }),
     mergedMain: record('mergedMain', '/work/main'),
     snapshot: record('snapshot', '/work/snapshot'),
+    changedFiles: record('changedFiles', [] as string[]),
     ...over,
   };
   const fake = { workspace, calls };

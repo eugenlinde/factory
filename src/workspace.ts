@@ -16,6 +16,7 @@ export type Workspace = {
   commitAndPush(message: string): Promise<string>;
   mergedMain(): Promise<string>;
   snapshot(): Promise<string>;
+  changedFiles(): Promise<string[]>;
 };
 
 type DiffEntry = {
@@ -378,6 +379,13 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return snapshotDir;
   }
 
-  const workspace: Workspace = { dir, prepare, trustedConfig, refusals, isEmpty, commitAndPush, mergedMain, snapshot };
+  async function changedFiles(): Promise<string[]> {
+    const sha = await baseSha();
+    const raw = await text(['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', `${sha}...HEAD`]);
+    const files = raw.split('\0').filter((file) => file.length > 0);
+    return files;
+  }
+
+  const workspace: Workspace = { dir, prepare, trustedConfig, refusals, isEmpty, commitAndPush, mergedMain, snapshot, changedFiles };
   return workspace;
 }

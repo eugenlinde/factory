@@ -37,6 +37,7 @@ function fakeForge(states: { state: CiState; failed?: string[] }[]) {
     }),
     mergeable: vi.fn(async () => true),
     merge: vi.fn(async () => ({ merged: true, reason: '' })),
+    headSha: vi.fn(async () => 'a'.repeat(40)),
   };
   return forge;
 }

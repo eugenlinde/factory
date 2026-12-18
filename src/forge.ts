@@ -8,6 +8,7 @@ export type Forge = {
   ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: string[] }>;
   mergeable(pull: number): Promise<boolean>;
   merge(pull: number): Promise<{ merged: boolean; reason: string }>;
+  headSha(pull: number): Promise<string>;
 };
 
 type Reply = { status: number; json: unknown };
@@ -201,6 +202,19 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
     return done;
   }
 
-  const forge: Forge = { openPull, setPullBody, ciState, mergeable, merge };
+  async function headSha(pull: number): Promise<string> {
+    checkPull(pull);
+    const path = `/pulls/${pull}`;
+    const reply = await request('GET', path);
+    const record = asRecord(expectOk(reply, 'GET', path));
+    const head = asRecord(record.head);
+    const sha = head.sha;
+    if (typeof sha !== 'string' || !SHA_PATTERN.test(sha)) {
+      throw new Error('Unexpected forge response');
+    }
+    return sha;
+  }
+
+  const forge: Forge = { openPull, setPullBody, ciState, mergeable, merge, headSha };
   return forge;
 }

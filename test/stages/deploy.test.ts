@@ -25,6 +25,7 @@ function setup(over: Setup = {}) {
     ciState: vi.fn(async () => ({ state: 'success' as const, failed: [] })),
     mergeable: vi.fn(async () => over.mergeable ?? true),
     merge: vi.fn(async () => over.merged ?? { merged: true, reason: '' }),
+    headSha: vi.fn(async () => 'a'.repeat(40)),
   };
   const replies = [...(over.shell ?? [ok])];
   const commands: { command: string; cwd: string; timeoutMs: number }[] = [];

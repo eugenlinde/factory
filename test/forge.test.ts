@@ -234,6 +234,23 @@ describe('mergeable', () => {
   });
 });
 
+describe('headSha', () => {
+  it('reads the head sha of a pull', async () => {
+    answers[`GET ${API}/pulls/9`] = { status: 200, body: { head: { sha: SHA } } };
+    const sha = await forge().headSha(9);
+    expect(sha).toBe(SHA);
+  });
+
+  it('rejects a sha that is not 40 hex characters', async () => {
+    answers[`GET ${API}/pulls/9`] = { status: 200, body: { head: { sha: 'nope' } } };
+    await expect(forge().headSha(9)).rejects.toThrow('Unexpected forge response');
+  });
+
+  it('rejects an invalid pull number', async () => {
+    await expect(forge().headSha(0)).rejects.toThrow('Invalid pull number');
+  });
+});
+
 describe('merge', () => {
   it('merges and deletes the branch', async () => {
     answers[`POST ${API}/pulls/9/merge`] = { status: 200 };
