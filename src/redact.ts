@@ -1,4 +1,6 @@
 const LINE_LIMIT = 400;
+const ESCAPE_SEQUENCE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-_])?/g;
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
 
 export function redact(text: string, secrets: string[]): string {
   let result = text;
@@ -24,4 +26,10 @@ export function oneLine(text: string): string {
 export function describeError(error: unknown): string {
   const message = error instanceof Error ? error.message : 'unexpected failure';
   return message;
+}
+
+export function printable(text: string): string {
+  const unescaped = text.replace(ESCAPE_SEQUENCE, '');
+  const clean = unescaped.replace(CONTROL, '');
+  return clean;
 }

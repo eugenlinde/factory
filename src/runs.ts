@@ -37,6 +37,11 @@ export function promptsDirectory(dataDir: string, id: string): string {
   return directory;
 }
 
+export function logsDirectory(dataDir: string, id: string): string {
+  const directory = path.join(runDirectory(dataDir, id), 'logs');
+  return directory;
+}
+
 function checkpointFile(dataDir: string, id: string): string {
   const file = path.join(runDirectory(dataDir, id), 'checkpoints.sqlite');
   return file;

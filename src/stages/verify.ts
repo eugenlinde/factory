@@ -22,6 +22,7 @@ type ReviewOutcome = { ok: true; reviewed: boolean; summary: string; findings: F
 const REVIEW_TEMPLATE = new URL('../../prompts/review.md', import.meta.url);
 const RUBRIC = new URL('../../prompts/rubric.md', import.meta.url);
 const TOOLS = ['Read', 'Glob', 'Grep'];
+const TITLE_LENGTH = 200;
 
 function again(reason: string, change: Run['change']): StageResult {
   const result: StageResult = { outcome: 'again', reason, change };
@@ -37,6 +38,13 @@ function describeRequirement(requirement: Requirement): string {
     bullets(requirement.assumed),
   ].join('\n');
   return text;
+}
+
+export function pullTitle(summary: string): string {
+  const firstLine = summary.split('\n')[0] ?? '';
+  const cut = firstLine.slice(0, TITLE_LENGTH).trim();
+  const title = cut.length === 0 ? 'factory change' : cut;
+  return title;
 }
 
 export function pullBody(state: Run, review: string | null): string {
@@ -124,7 +132,7 @@ export async function verify(state: Run, deps: VerifyDeps): Promise<StageResult>
   }
   const pull = await deps.forge.openPull({
     branch: change.branch,
-    title: requirement.summary,
+    title: pullTitle(requirement.summary),
     body: pullBody(state, null),
   });
   const kept = { ...change, pull };

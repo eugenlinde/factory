@@ -131,6 +131,14 @@ describe('submit', () => {
     expect(text).toContain('gate again: boom [redacted]');
   });
 
+  it('strips escape sequences and control characters from every printed line', async () => {
+    const { stages } = fakeStages({ gate: [{ outcome: 'red', reason: 'which \u001b[31mtable\u001b[0m?\r\u0007' }] });
+    await main(['submit', 'do it'], deps({ stages: () => stages }));
+    const text = lines.join('\n');
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/);
+    expect(lines).toContain('  which table?');
+  });
+
   it('prints an error without a stack and without the secret', async () => {
     const failing = () => {
       throw new Error(`cannot ${CLAUDE_TOKEN}`);
@@ -261,6 +269,28 @@ describe('secrets in stage output', () => {
       expect(stored).not.toContain(secret);
     }
     expect(shown).toContain('finding: checks/check-failed unit [redacted]');
+  });
+
+  it('a requirement from a stage is stored redacted', async () => {
+    const leaky = { summary: `s ${FORGE_TOKEN}`, criteria: [`c ${CLAUDE_TOKEN}`], assumed: [`a ${FORGE_TOKEN}`] };
+    const { stages } = fakeStages({ gate: [{ outcome: 'done', reason: 'ready', requirement: leaky }], build: [{ outcome: 'red', reason: 'stop' }] });
+    const env = { FORGE_TOKEN, ANTHROPIC_API_KEY: CLAUDE_TOKEN };
+    await main(['submit', 'do it'], deps({ stages: () => stages, env }));
+    const id = runIdOf();
+    const stored = checkpointBytes(id);
+    expect(stored).not.toContain(FORGE_TOKEN);
+    expect(stored).not.toContain(CLAUDE_TOKEN);
+  });
+
+  it('resume guidance is stored redacted', async () => {
+    const first = fakeStages({ gate: [{ outcome: 'red', reason: 'which?' }] });
+    const env = { FORGE_TOKEN };
+    await main(['submit', 'do it'], deps({ stages: () => first.stages, env }));
+    const id = runIdOf();
+    const second = fakeStages();
+    await main(['resume', id, `use ${FORGE_TOKEN}`], deps({ stages: () => second.stages, env }));
+    expect(second.seen[0]?.input.notes).toEqual(['use [redacted]']);
+    expect(checkpointBytes(id)).not.toContain(FORGE_TOKEN);
   });
 });
 
@@ -515,6 +545,7 @@ describe('wireStages', () => {
     expect(given.auth).toEqual(env.claudeAuth);
     expect(JSON.stringify(given)).not.toContain(FORGE_TOKEN);
     expect(given.promptsDir).toBe('/data/runs/abcdefabcdef/prompts');
+    expect(given.logsDir).toBe('/data/runs/abcdefabcdef/logs');
     expect(given.runId).toBe('abcdefabcdef');
   });
 
@@ -529,6 +560,23 @@ describe('wireStages', () => {
     expect(text).not.toContain(CLAUDE_TOKEN);
     const keys = Object.keys(calls[0]?.[1] as object).sort();
     expect(keys).toEqual(['config', 'image', 'run', 'runId']);
+  });
+
+  it('redacts the secrets from the pull title and body, the review summary and the commit message', async () => {
+    const { parts, forge, workspace } = fakeParts();
+    const stages = wireStages(env, 'abcdefabcdef', { dataDir: '/data', parts });
+    const leaky = { summary: `Add ${FORGE_TOKEN}\nsecond line ${CLAUDE_TOKEN}`, criteria: [`c ${CLAUDE_TOKEN}`], assumed: [] };
+    await stages.build(runState({ requirement: leaky }));
+    const message = vi.mocked(workspace.commitAndPush).mock.calls[0]?.[0] ?? '';
+    expect(message).toContain('[redacted]');
+    const change = { branch: 'factory/abcdefabcdef-1', sha: 'a'.repeat(40), pull: null };
+    await stages.verify(runState({ requirement: leaky, change }));
+    const opened = vi.mocked(forge.openPull).mock.calls[0]?.[0];
+    expect(opened?.title).toBe('Add [redacted]');
+    const body = vi.mocked(forge.setPullBody).mock.calls[0]?.[1] ?? '';
+    const sent = JSON.stringify([message, opened, body]);
+    expect(sent).not.toContain(FORGE_TOKEN);
+    expect(sent).not.toContain(CLAUDE_TOKEN);
   });
 
   it('binds verify to the workspace changed files and deploy to the forge pull state', async () => {

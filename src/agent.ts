@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import type { Env } from './config.js';
-import type { RunContainer } from './container.js';
+import type { ContainerResult, RunContainer } from './container.js';
 import { AGENT_TIMEOUT_MS } from './limits.js';
+import { redact } from './redact.js';
 
 export type AgentRequest<T> = {
   role: 'gate' | 'build' | 'review';
@@ -25,6 +26,7 @@ type AgentDeps = {
   auth: Env['claudeAuth'];
   runId: string;
   promptsDir: string;
+  logsDir: string;
 };
 
 const ReplySchema = z.object({
@@ -51,6 +53,19 @@ function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
 function rejected(reason: string): { ok: false; reason: string } {
   const outcome = { ok: false as const, reason };
   return outcome;
+}
+
+const LOG_TAIL = 200 * 1024;
+
+async function writeLog(file: string, result: ContainerResult, secrets: string[]): Promise<void> {
+  const output = redact(`--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}\n`, secrets);
+  const text = `exit code: ${result.exitCode}\ntimed out: ${result.timedOut}\n${output.slice(-LOG_TAIL)}`;
+  try {
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, text, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    return;
+  }
 }
 
 const PROMPTS_INSIDE = rejected('prompts directory is inside the workspace');
@@ -96,6 +111,7 @@ export function makeRunAgent(deps: AgentDeps): RunAgent {
         stdinFile: promptFile,
         readOnly: request.readOnly,
       });
+      await writeLog(join(deps.logsDir, `${request.role}-${calls}.txt`), result, [deps.auth.value]);
       if (result.timedOut) {
         return TIMED_OUT;
       }

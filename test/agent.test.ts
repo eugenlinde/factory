@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -34,6 +34,7 @@ function build(result: ContainerResult) {
     auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
     runId: 'abc123',
     promptsDir: join(base, 'prompts'),
+    logsDir: join(base, 'logs'),
   });
   return runAgent;
 }
@@ -163,6 +164,7 @@ describe('makeRunAgent', () => {
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
       runId: 'abc123',
       promptsDir: join(base, 'work', 'prompts'),
+      logsDir: join(base, 'logs'),
     });
     const result = await runAgent(request());
     expect(result).toEqual({ ok: false, reason: 'prompts directory is inside the workspace' });
@@ -192,6 +194,7 @@ describe('makeRunAgent', () => {
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
       runId: 'abc123',
       promptsDir: join(blocker, 'prompts'),
+      logsDir: join(base, 'logs'),
     });
     const result = await runAgent(request());
     expect(result).toEqual({ ok: false, reason: 'agent could not be started' });
@@ -206,6 +209,7 @@ describe('makeRunAgent', () => {
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
       runId: 'abc123',
       promptsDir: join(base, 'prompts'),
+      logsDir: join(base, 'logs'),
     });
     const result = await runAgent(request());
     expect(result).toEqual({ ok: false, reason: 'agent could not be started' });
@@ -221,8 +225,46 @@ describe('makeRunAgent', () => {
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
       runId: 'BAD ID',
       promptsDir: join(base, 'prompts'),
+      logsDir: join(base, 'logs'),
     });
     const result = await runAgent(request());
     expect(result).toEqual({ ok: false, reason: 'agent could not be started' });
+  });
+
+  it('a failing run leaves a log with the exit code and the output, the secret redacted, readable only by the owner', async () => {
+    const result = await build({ exitCode: 2, stdout: `partial ${SECRET}`, stderr: 'it broke', timedOut: false })(request());
+    expect(result).toEqual({ ok: false, reason: 'agent exited with code 2' });
+    const file = join(base, 'logs', 'review-1.txt');
+    const log = await readFile(file, 'utf8');
+    expect(log).toContain('exit code: 2');
+    expect(log).toContain('timed out: false');
+    expect(log).toContain('partial [redacted]');
+    expect(log).toContain('it broke');
+    expect(log).not.toContain(SECRET);
+    const mode = (await stat(file)).mode & 0o777;
+    expect(mode).toBe(0o600);
+  });
+
+  it('keeps only the last 200 KB of output in the log', async () => {
+    const long = `${'x'.repeat(300_000)}END`;
+    await build({ exitCode: 1, stdout: long, stderr: '', timedOut: false })(request());
+    const log = await readFile(join(base, 'logs', 'review-1.txt'), 'utf8');
+    expect(log.length).toBeLessThan(200 * 1024 + 100);
+    expect(log).toContain('END');
+  });
+
+  it('a log that cannot be written does not change the result', async () => {
+    const blocker = join(base, 'blocker');
+    await writeFile(blocker, 'file');
+    const runAgent = makeRunAgent({
+      run: async () => reply(),
+      image: 'factory-graph-agent',
+      auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
+      runId: 'abc123',
+      promptsDir: join(base, 'prompts'),
+      logsDir: join(blocker, 'logs'),
+    });
+    const result = await runAgent(request());
+    expect(result).toEqual({ ok: true, value: { verdict: 'pass', notes: 'fine' } });
   });
 });

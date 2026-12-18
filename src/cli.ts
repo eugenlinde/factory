@@ -9,7 +9,7 @@ import { removeContainers } from './container.js';
 import { buildGraph } from './graph.js';
 import type { Stages } from './graph.js';
 import { RECURSION_LIMIT } from './limits.js';
-import { clip, describeError, oneLine, redact } from './redact.js';
+import { clip, describeError, oneLine, printable, redact } from './redact.js';
 import { acquireLock, isRunId, listRunIds, newRunId, openCheckpointer, runExists } from './runs.js';
 import { guarded, wireStages } from './wire.js';
 import { StageSchema } from './state.js';
@@ -184,7 +184,8 @@ function requireId(value: string | undefined): string {
 
 async function resume(args: string[], deps: CliDeps, say: (line: string) => void): Promise<number> {
   const runId = requireId(args[0]);
-  const guidance = args.slice(1).join(' ').trim();
+  const typed = args.slice(1).join(' ').trim();
+  const guidance = redact(typed, secretValues(rawEnv(deps)));
   const dataDir = checkedDataDir(deps);
   if (!runExists(dataDir, runId)) {
     throw new Error(`no such run: ${runId}`);
@@ -275,7 +276,7 @@ async function dispatch(argv: string[], deps: CliDeps, say: (line: string) => vo
 
 export async function main(argv: string[], deps: CliDeps): Promise<number> {
   const secrets = secretValues(rawEnv(deps));
-  const say = (line: string) => deps.print(redact(line, secrets));
+  const say = (line: string) => deps.print(printable(redact(line, secrets)));
   try {
     const code = await dispatch(argv, deps, say);
     return code;

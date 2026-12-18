@@ -1,21 +1,29 @@
 import { z } from 'zod';
-import { RequirementSchema } from './state.js';
+
+const TEXT_LIMIT = 2000;
+const ITEM_LIMIT = 600;
+const LIST_LIMIT = 30;
+const REVIEW_SUMMARY_LIMIT = 1500;
+
+const text = z.string().max(TEXT_LIMIT);
+const item = z.string().max(ITEM_LIMIT);
+const list = z.array(item).max(LIST_LIMIT);
 
 export const GateReply = z.object({
   verdict: z.enum(['green', 'red']),
   kind: z.enum(['ready', 'questions', 'out-of-reach']),
-  questions: z.array(z.string()),
-  reason: z.string(),
-  requirement: RequirementSchema,
+  questions: list,
+  reason: text,
+  requirement: z.object({ summary: text, criteria: list, assumed: list }),
 });
 
 export const BuildReply = z.object({
-  summary: z.string(),
+  summary: text,
 });
 
 export const ReviewReply = z.object({
   reviewed: z.boolean(),
-  summary: z.string(),
+  summary: z.string().max(REVIEW_SUMMARY_LIMIT),
   findings: z.array(
     z.object({
       severity: z.enum(['critical', 'major']),
@@ -30,10 +38,10 @@ export const ReviewReply = z.object({
         'unhandled-error',
         'project-rule',
       ]),
-      file: z.string(),
+      file: item,
       line: z.number().nullable(),
-      what: z.string(),
-      why: z.string(),
+      what: item,
+      why: item,
     }),
-  ),
+  ).max(LIST_LIMIT),
 });

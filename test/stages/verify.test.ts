@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CiState, Forge } from '../../src/forge.js';
 import { CI_POLL_MS, CI_TIMEOUT_MS } from '../../src/limits.js';
-import { pullBody, verify } from '../../src/stages/verify.js';
+import { pullBody, pullTitle, verify } from '../../src/stages/verify.js';
 import { config, fakeAgent, fakeWorkspace, run } from './fakes.js';
 
 const requirement = { summary: 'Add a goal', criteria: ['goal is saved', 'goal below zero is refused'], assumed: ['default goal 8,000'] };
@@ -180,6 +180,14 @@ describe('verify', () => {
       throw new Error('forge down');
     });
     await expect(verify(state(), deps)).rejects.toThrow('forge down');
+  });
+});
+
+describe('pullTitle', () => {
+  it('is the first line of the summary cut to 200 characters', () => {
+    expect(pullTitle('First line\nsecond line')).toBe('First line');
+    expect(pullTitle('y'.repeat(300))).toHaveLength(200);
+    expect(pullTitle('\nrest')).toBe('factory change');
   });
 });
 
