@@ -1,0 +1,224 @@
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { makeForge } from '../src/forge.js';
+
+type Seen = { method: string; url: string; auth: string | undefined; body: string };
+type Answer = { status: number; body?: unknown };
+
+const TOKEN = 'secret-token-123';
+const SHA = 'a'.repeat(40);
+const REPO = 'owner/name';
+const API = `/api/v1/repos/${REPO}`;
+
+let server: Server;
+let seen: Seen[];
+let answers: Record<string, Answer>;
+let url: string;
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(chunk as Buffer);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text;
+}
+
+beforeEach(async () => {
+  seen = [];
+  answers = {};
+  server = createServer(async (request, response) => {
+    const body = await readBody(request);
+    const method = request.method ?? '';
+    const path = request.url ?? '';
+    seen.push({ method, url: path, auth: request.headers.authorization, body });
+    const answer = answers[`${method} ${path}`] ?? { status: 404 };
+    response.statusCode = answer.status;
+    response.setHeader('content-type', 'application/json');
+    const payload = answer.body === undefined ? '' : JSON.stringify(answer.body);
+    response.end(payload);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  url = `http://127.0.0.1:${port}`;
+});
+
+afterEach(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+const forge = () => makeForge({ forgeUrl: url, forgeToken: TOKEN, forgeRepo: REPO });
+
+describe('openPull', () => {
+  it('creates a pull and sends the token', async () => {
+    answers[`GET ${API}/pulls?state=open`] = { status: 200, body: [] };
+    answers[`POST ${API}/pulls`] = { status: 201, body: { number: 7 } };
+    const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
+    expect(number).toBe(7);
+    const post = seen.find((entry) => entry.method === 'POST');
+    const sent = JSON.parse(post?.body ?? '');
+    expect(sent).toEqual({ head: 'factory/x', base: 'main', title: 'T', body: 'B' });
+    expect(post?.auth).toBe(`token ${TOKEN}`);
+  });
+
+  it('returns the existing pull for the branch', async () => {
+    answers[`GET ${API}/pulls?state=open`] = {
+      status: 200,
+      body: [
+        { number: 3, head: { ref: 'other' } },
+        { number: 4, head: { ref: 'factory/x' } },
+      ],
+    };
+    const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
+    expect(number).toBe(4);
+    expect(seen.some((entry) => entry.method === 'POST')).toBe(false);
+  });
+
+  it('refuses a branch with unsafe characters', async () => {
+    const attempt = forge().openPull({ branch: 'a b?x', title: 'T', body: 'B' });
+    await expect(attempt).rejects.toThrow('Invalid branch');
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('setPullBody', () => {
+  it('patches the body', async () => {
+    answers[`PATCH ${API}/pulls/5`] = { status: 201, body: {} };
+    await forge().setPullBody(5, 'new');
+    const sent = JSON.parse(seen[0]?.body ?? '');
+    expect(sent).toEqual({ body: 'new' });
+  });
+
+  it('refuses a pull that is not a positive integer', async () => {
+    const zero = forge().setPullBody(0, 'x');
+    const fraction = forge().setPullBody(1.5, 'x');
+    await expect(zero).rejects.toThrow('Invalid pull');
+    await expect(fraction).rejects.toThrow('Invalid pull');
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('ciState', () => {
+  const status = (statuses: { context: string; status: string }[]) => {
+    answers[`GET ${API}/commits/${SHA}/status`] = { status: 200, body: { state: 'success', statuses } };
+  };
+
+  it('is success with no required contexts', async () => {
+    status([{ context: 'ci', status: 'failure' }]);
+    const outcome = await forge().ciState(SHA, []);
+    expect(outcome).toEqual({ state: 'success', failed: [] });
+  });
+
+  it('is success when every required context is success', async () => {
+    status([
+      { context: 'a', status: 'success' },
+      { context: 'b', status: 'success' },
+      { context: 'extra', status: 'failure' },
+    ]);
+    const outcome = await forge().ciState(SHA, ['a', 'b']);
+    expect(outcome).toEqual({ state: 'success', failed: [] });
+  });
+
+  it('is pending while a required context is missing', async () => {
+    status([{ context: 'a', status: 'success' }]);
+    const outcome = await forge().ciState(SHA, ['a', 'b']);
+    expect(outcome).toEqual({ state: 'pending', failed: [] });
+  });
+
+  it('is pending while a required context is pending', async () => {
+    status([{ context: 'a', status: 'pending' }]);
+    const outcome = await forge().ciState(SHA, ['a']);
+    expect(outcome).toEqual({ state: 'pending', failed: [] });
+  });
+
+  it('lists the failed contexts', async () => {
+    status([
+      { context: 'a', status: 'failure' },
+      { context: 'b', status: 'error' },
+      { context: 'c', status: 'success' },
+    ]);
+    const outcome = await forge().ciState(SHA, ['a', 'b', 'c']);
+    expect(outcome).toEqual({ state: 'failure', failed: ['a', 'b'] });
+  });
+
+  it('uses the first entry of a repeated context as the newest', async () => {
+    status([
+      { context: 'a', status: 'success' },
+      { context: 'a', status: 'failure' },
+    ]);
+    const outcome = await forge().ciState(SHA, ['a']);
+    expect(outcome).toEqual({ state: 'success', failed: [] });
+  });
+
+  it('is refused unless the sha matches ^[0-9a-f]{40}$', async () => {
+    const short = forge().ciState('abc', []);
+    const traversal = forge().ciState(`${SHA}/../x`, []);
+    await expect(short).rejects.toThrow('Invalid commit sha');
+    await expect(traversal).rejects.toThrow('Invalid commit sha');
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('mergeable', () => {
+  it('reads the mergeable flag', async () => {
+    answers[`GET ${API}/pulls/9`] = { status: 200, body: { mergeable: true } };
+    answers[`GET ${API}/pulls/10`] = { status: 200, body: { mergeable: false } };
+    const yes = await forge().mergeable(9);
+    const no = await forge().mergeable(10);
+    expect(yes).toBe(true);
+    expect(no).toBe(false);
+  });
+});
+
+describe('merge', () => {
+  it('merges and deletes the branch', async () => {
+    answers[`POST ${API}/pulls/9/merge`] = { status: 200 };
+    const outcome = await forge().merge(9);
+    expect(outcome).toEqual({ merged: true, reason: '' });
+    const sent = JSON.parse(seen[0]?.body ?? '');
+    expect(sent).toEqual({ Do: 'merge', delete_branch_after_merge: true });
+  });
+
+  it('a 405 on merge is merged false', async () => {
+    answers[`POST ${API}/pulls/9/merge`] = { status: 405, body: { message: 'not allowed' } };
+    const result = await forge().merge(9);
+    expect(result.merged).toBe(false);
+    expect(result.reason).toContain('405');
+  });
+
+  it('a 409 on merge is merged false', async () => {
+    answers[`POST ${API}/pulls/9/merge`] = { status: 409 };
+    const result = await forge().merge(9);
+    expect(result.merged).toBe(false);
+  });
+
+  it('throws on other failures', async () => {
+    answers[`POST ${API}/pulls/9/merge`] = { status: 500 };
+    const attempt = forge().merge(9);
+    await expect(attempt).rejects.toThrow('500');
+  });
+});
+
+describe('errors', () => {
+  it('an error for a 500 does not contain the token', async () => {
+    answers[`GET ${API}/pulls/9`] = { status: 500, body: { message: `token ${TOKEN}` } };
+    const error = await forge().mergeable(9).catch((caught: unknown) => caught as Error);
+    expect(error).toBeInstanceOf(Error);
+    const text = `${(error as Error).message}\n${(error as Error).stack}\n${String((error as Error).cause)}`;
+    expect(text).not.toContain(TOKEN);
+  });
+
+  it('a connection failure does not leak the token', async () => {
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address() as AddressInfo;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const closed = makeForge({ forgeUrl: `http://127.0.0.1:${port}`, forgeToken: TOKEN, forgeRepo: REPO });
+    const error = await closed.mergeable(9).catch((caught: unknown) => caught as Error);
+    expect(error).toBeInstanceOf(Error);
+    const failure = error as Error;
+    expect(failure.cause).toBeUndefined();
+    expect(`${failure.message}\n${failure.stack}`).not.toContain(TOKEN);
+  });
+});

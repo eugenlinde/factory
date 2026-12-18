@@ -1,0 +1,191 @@
+import type { Env } from './config.js';
+
+export type CiState = 'pending' | 'success' | 'failure';
+
+export type Forge = {
+  openPull(input: { branch: string; title: string; body: string }): Promise<number>;
+  setPullBody(pull: number, body: string): Promise<void>;
+  ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: string[] }>;
+  mergeable(pull: number): Promise<boolean>;
+  merge(pull: number): Promise<{ merged: boolean; reason: string }>;
+};
+
+type Reply = { status: number; json: unknown };
+
+const REQUEST_TIMEOUT_MS = 30_000;
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const BRANCH_PATTERN = /^[A-Za-z0-9._/-]+$/;
+
+function checkPull(pull: number): void {
+  if (!Number.isInteger(pull) || pull <= 0) {
+    throw new Error('Invalid pull number');
+  }
+}
+
+function checkBranch(branch: string): void {
+  if (!BRANCH_PATTERN.test(branch)) {
+    throw new Error('Invalid branch name');
+  }
+}
+
+function checkSha(sha: string): void {
+  if (!SHA_PATTERN.test(sha)) {
+    throw new Error('Invalid commit sha');
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  const isRecord = typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (!isRecord) {
+    throw new Error('Unexpected forge response');
+  }
+  const record = value as Record<string, unknown>;
+  return record;
+}
+
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error('Unexpected forge response');
+  }
+  return value;
+}
+
+function pullNumber(value: unknown): number {
+  const record = asRecord(value);
+  const number = record.number;
+  if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) {
+    throw new Error('Unexpected forge response');
+  }
+  return number;
+}
+
+function newestStatuses(statuses: unknown[]): Map<string, string> {
+  const newest = new Map<string, string>();
+  for (const entry of statuses) {
+    const record = asRecord(entry);
+    const context = record.context;
+    const status = record.status;
+    if (typeof context === 'string' && typeof status === 'string' && !newest.has(context)) {
+      newest.set(context, status);
+    }
+  }
+  return newest;
+}
+
+export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'>): Forge {
+  const base = `${env.forgeUrl}/api/v1/repos/${env.forgeRepo}`;
+
+  async function request(method: string, path: string, body?: unknown): Promise<Reply> {
+    const headers: Record<string, string> = { Authorization: `token ${env.forgeToken}` };
+    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    let response: Response;
+    try {
+      response = await fetch(`${base}${path}`, init);
+    } catch {
+      throw new Error(`Forge request failed: ${method} ${path}`);
+    }
+    const text = await response.text().catch(() => '');
+    let json: unknown = null;
+    if (text !== '') {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = null;
+      }
+    }
+    const reply: Reply = { status: response.status, json };
+    return reply;
+  }
+
+  function expectOk(reply: Reply, method: string, path: string): unknown {
+    if (reply.status < 200 || reply.status > 299) {
+      throw new Error(`Forge request failed: ${method} ${path} returned ${reply.status}`);
+    }
+    return reply.json;
+  }
+
+  async function findOpenPull(branch: string): Promise<number | null> {
+    const path = '/pulls?state=open';
+    const reply = await request('GET', path);
+    const pulls = asArray(expectOk(reply, 'GET', path));
+    for (const entry of pulls) {
+      const pull = asRecord(entry);
+      const head = asRecord(pull.head);
+      if (head.ref === branch) {
+        const found = pullNumber(pull);
+        return found;
+      }
+    }
+    return null;
+  }
+
+  async function openPull(input: { branch: string; title: string; body: string }): Promise<number> {
+    checkBranch(input.branch);
+    const existing = await findOpenPull(input.branch);
+    if (existing !== null) {
+      return existing;
+    }
+    const payload = { head: input.branch, base: 'main', title: input.title, body: input.body };
+    const reply = await request('POST', '/pulls', payload);
+    const created = pullNumber(expectOk(reply, 'POST', '/pulls'));
+    return created;
+  }
+
+  async function setPullBody(pull: number, body: string): Promise<void> {
+    checkPull(pull);
+    const path = `/pulls/${pull}`;
+    const reply = await request('PATCH', path, { body });
+    expectOk(reply, 'PATCH', path);
+  }
+
+  async function ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: string[] }> {
+    checkSha(sha);
+    const path = `/commits/${sha}/status`;
+    const reply = await request('GET', path);
+    const combined = asRecord(expectOk(reply, 'GET', path));
+    const statuses = asArray(combined.statuses ?? []);
+    const newest = newestStatuses(statuses);
+    const failed = required.filter((context) => {
+      const status = newest.get(context);
+      return status === 'failure' || status === 'error';
+    });
+    const allSuccess = required.every((context) => newest.get(context) === 'success');
+    let state: CiState = 'pending';
+    if (failed.length > 0) {
+      state = 'failure';
+    } else if (allSuccess) {
+      state = 'success';
+    }
+    const result = { state, failed };
+    return result;
+  }
+
+  async function mergeable(pull: number): Promise<boolean> {
+    checkPull(pull);
+    const path = `/pulls/${pull}`;
+    const reply = await request('GET', path);
+    const record = asRecord(expectOk(reply, 'GET', path));
+    const can = record.mergeable === true;
+    return can;
+  }
+
+  async function merge(pull: number): Promise<{ merged: boolean; reason: string }> {
+    checkPull(pull);
+    const path = `/pulls/${pull}/merge`;
+    const reply = await request('POST', path, { Do: 'merge', delete_branch_after_merge: true });
+    if (reply.status === 405 || reply.status === 409) {
+      const refused = { merged: false, reason: `Merge refused with HTTP ${reply.status}` };
+      return refused;
+    }
+    expectOk(reply, 'POST', path);
+    const done = { merged: true, reason: '' };
+    return done;
+  }
+
+  const forge: Forge = { openPull, setPullBody, ciState, mergeable, merge };
+  return forge;
+}
