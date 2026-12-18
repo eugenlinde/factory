@@ -183,5 +183,42 @@ check "any other action is caught" "a: uses actions/checkout@v7" "$(bad checkout
 check "a file that is not YAML is caught" "not YAML" "$(bad broken "jobs: [a")"
 
 echo
+echo "the core comes from CORE_URL without a token"
+declares_url=0
+for file in "$TEMPLATES"/*.yml; do
+  as_json "$file" | jq -e '.env | has("CORE_URL")' > /dev/null && declares_url=$((declares_url + 1))
+done
+check "every template declares CORE_URL" 5 "$declares_url"
+
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/git" << 'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GIT_LOG"
+EOF
+chmod +x "$WORK/bin/git"
+
+run_fetch() {
+  local script=$1 url=$2
+  rm -f "$WORK/git.log"
+  (cd "$(mktemp -d "$WORK/run.XXXXXX")" && env -i PATH="$WORK/bin:$PATH" GIT_LOG="$WORK/git.log" \
+    CORE_URL="$url" CORE_REF=v9.9.9 FACTORY_TOKEN=tok-secret GITHUB_SERVER_URL=https://forge.test CORE_REPO=o/factory \
+    bash -c "$script") > /dev/null 2>&1
+  cat "$WORK/git.log" 2> /dev/null
+}
+
+for file in "$TEMPLATES"/*.yml; do
+  name=$(basename "$file" .yml)
+  scripts=$(as_json "$file" | jq -c '[.jobs[].steps[]?.run // empty | select(contains("git init -q core"))]')
+  total=$(jq 'length' <<< "$scripts")
+  for index in $(seq 0 $((total - 1))); do
+    script=$(jq -r --argjson i "$index" '.[$i]' <<< "$scripts")
+    log=$(run_fetch "$script" https://github.example/o/factory)
+    check "$name #$index: fetches from CORE_URL" yes "$(grep -qF 'https://github.example/o/factory v9.9.9' <<< "$log" && echo yes || echo no)"
+    check "$name #$index: sends no token to CORE_URL" no "$(grep -qF tok-secret <<< "$log" && echo yes || echo no)"
+    log=$(run_fetch "$script" "")
+    check "$name #$index: falls back to the forge with the token" yes "$(grep -qF 'https://forge.test/o/factory.git v9.9.9' <<< "$log" && grep -qF 'Authorization: token tok-secret' <<< "$log" && echo yes || echo no)"
+  done
+done
+
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

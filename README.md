@@ -85,14 +85,17 @@ merge, fix rounds, estimated cost).
    for CI and so runs on a second runner labelled `host` in the same job
    image (it runs only the core and main's settings, never pull request
    code). One runner for both would wait for CI that cannot start.
-2. A bot user `factory` with write access to the repository, and read
-   access to the factory's core (a mirror of this repository on your
-   Forgejo). Its token is the secret `FACTORY_TOKEN`.
+2. A bot user `factory` with write access to the repository, and, when the
+   core comes from a mirror on your Forgejo (step 3), read access to that
+   mirror. Its token is the secret `FACTORY_TOKEN`.
 3. The repository's main branch must be called `main`: the factory reads
    the project's settings from it and opens its pull requests against it.
    Copy `example/.forgejo/workflows/*.yml` into your repository. Set
-   `CORE_REPO` in each to where the core's mirror lives, and `CORE_REF` to
-   the version. Your own CI workflow must be called `CI`: the review waits
+   `CORE_REF` in each to the version, and say where the core comes from:
+   either `CORE_URL: https://github.com/eugenlinde/factory`, the public
+   repository, fetched with no token, so no mirror and no read access are
+   needed; or leave `CORE_URL` empty and set `CORE_REPO` to where the core's
+   mirror lives on your Forgejo, fetched with `FACTORY_TOKEN`. Your own CI workflow must be called `CI`: the review waits
    for the statuses `CI / <job> (pull_request)`.
 4. Copy `example/.factory/` and fill it in:
    - `config` — one `key=value` per line, three keys, `#` for a comment:

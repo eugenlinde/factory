@@ -14,6 +14,7 @@ on:
 
 env:
   CORE_REPO: owner/factory
+  CORE_URL: ""
   CORE_REF: v0.4.1
   REPO: ${{ github.repository }}
 
@@ -43,7 +44,7 @@ jobs:
     steps:
       - name: The factory's core, at the pinned version
         run: |
-          git init -q core && git -C core -c http.extraHeader="Authorization: token $FACTORY_TOKEN" fetch -q --depth 1 "$GITHUB_SERVER_URL/$CORE_REPO.git" "$CORE_REF" && git -C core checkout -q FETCH_HEAD
+          git init -q core && if [ -n "$CORE_URL" ]; then git -C core fetch -q --depth 1 "$CORE_URL" "$CORE_REF"; else git -C core -c http.extraHeader="Authorization: token $FACTORY_TOKEN" fetch -q --depth 1 "$GITHUB_SERVER_URL/$CORE_REPO.git" "$CORE_REF"; fi && git -C core checkout -q FETCH_HEAD
 
       - name: The project's settings, from main
         run: FETCH_TOKEN=$FACTORY_TOKEN core/factory/fetch.sh --dir project --ref main
@@ -186,7 +187,7 @@ jobs:
     steps:
       - name: The factory's core, at the pinned version
         run: |
-          git init -q core && git -C core -c http.extraHeader="Authorization: token $FACTORY_TOKEN" fetch -q --depth 1 "$GITHUB_SERVER_URL/$CORE_REPO.git" "$CORE_REF" && git -C core checkout -q FETCH_HEAD
+          git init -q core && if [ -n "$CORE_URL" ]; then git -C core fetch -q --depth 1 "$CORE_URL" "$CORE_REF"; else git -C core -c http.extraHeader="Authorization: token $FACTORY_TOKEN" fetch -q --depth 1 "$GITHUB_SERVER_URL/$CORE_REPO.git" "$CORE_REF"; fi && git -C core checkout -q FETCH_HEAD
 
       - name: The issue's original text, from the collect job
         uses: actions/download-artifact@v3
