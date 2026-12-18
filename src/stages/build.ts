@@ -17,6 +17,8 @@ export type BuildDeps = {
 const TEMPLATE = new URL('../../prompts/build.md', import.meta.url);
 const TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'];
 const MESSAGE_LENGTH = 72;
+const STARTS_FROM_MAIN = 'The folder holds the current main branch. Build the requirement from there.';
+const STARTS_FROM_ATTEMPT = 'The folder holds your earlier attempt. Repair the findings below on top of it; do not start over.';
 
 function again(reason: string, findings?: Finding[]): StageResult {
   const result: StageResult = findings === undefined ? { outcome: 'again', reason } : { outcome: 'again', reason, findings };
@@ -55,17 +57,22 @@ export async function build(state: Run, deps: BuildDeps): Promise<StageResult> {
   const { agent, workspace } = deps;
   const requirement = state.requirement;
   if (requirement === null) {
-    return again('no requirement');
+    const missing = again('no requirement');
+    return missing;
   }
   const merged = state.findings.some((finding) => finding.source === 'merge');
   const branch = branchName(state);
-  if (state.change === null || merged) {
+  const fresh = (state.change === null && state.rounds.tries === 0) || merged;
+  if (fresh) {
     await workspace.prepare(branch);
   }
+  const repairing = !fresh && state.findings.length > 0;
+  const start = repairing ? STARTS_FROM_ATTEMPT : STARTS_FROM_MAIN;
   const config = await workspace.trustedConfig();
   const template = await readFile(TEMPLATE, 'utf8');
   const checkLines = config.checks.map((check) => `${check.name}: ${check.command}`);
   const prompt = fillPrompt(template, {
+    start,
     requirement: fence('requirement', describeRequirement(requirement)),
     findings: fence('findings', describeFindings(state.findings)),
     guidance: fence('guidance', bullets(state.guidance)),
@@ -74,20 +81,24 @@ export async function build(state: Run, deps: BuildDeps): Promise<StageResult> {
   });
   const reply = await agent({ role: 'build', prompt, schema: BuildReply, workspaceDir: workspace.dir, tools: TOOLS });
   if (!reply.ok) {
-    return again(reply.reason);
+    const failed = again(reply.reason);
+    return failed;
   }
   const refused = await workspace.refusals(config);
   if (refused.length > 0) {
-    return again('change refused', refused);
+    const refusedResult = again('change refused', refused);
+    return refusedResult;
   }
   const empty = await workspace.isEmpty();
   if (empty) {
-    return again('no change');
+    const unchanged = again('no change');
+    return unchanged;
   }
   const snapshot = await workspace.snapshot();
   const checked = await deps.checks(snapshot, config);
   if (!checked.green) {
-    return again('checks failed', checked.findings);
+    const red = again('checks failed', checked.findings);
+    return red;
   }
   const sha = await workspace.commitAndPush(commitMessage(requirement));
   const done: StageResult = {

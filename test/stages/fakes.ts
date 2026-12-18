@@ -42,7 +42,8 @@ export function fakeAgent(reply: AgentResult<unknown>) {
     requests.push(request);
     return reply;
   }) as RunAgent;
-  return { agent, requests };
+  const fake = { agent, requests };
+  return fake;
 }
 
 export function fakeWorkspace(over: Partial<Workspace> = {}) {
@@ -68,5 +69,6 @@ export function fakeWorkspace(over: Partial<Workspace> = {}) {
     snapshot: record('snapshot', '/work/snapshot'),
     ...over,
   };
-  return { workspace, calls };
+  const fake = { workspace, calls };
+  return fake;
 }

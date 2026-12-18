@@ -7,7 +7,8 @@ const empty = { summary: '', criteria: [], assumed: [] };
 
 function reply(over: Record<string, unknown>) {
   const value = { verdict: 'green', kind: 'ready', questions: [], reason: '', requirement, ...over };
-  return { ok: true as const, value };
+  const result = { ok: true as const, value };
+  return result;
 }
 
 describe('gate', () => {
@@ -49,6 +50,20 @@ describe('gate', () => {
     const result = await gate(run(), { agent, workspace });
     expect(result.outcome).toBe('again');
     expect(result.requirement).toBeUndefined();
+  });
+
+  it('green with a kind that is not ready is again', async () => {
+    const { agent } = fakeAgent(reply({ kind: 'questions', questions: ['Which user?'] }));
+    const { workspace } = fakeWorkspace();
+    const result = await gate(run(), { agent, workspace });
+    expect(result).toEqual({ outcome: 'again', reason: 'verdict and kind disagree' });
+  });
+
+  it('red with the kind ready is again', async () => {
+    const { agent } = fakeAgent(reply({ verdict: 'red', kind: 'ready', reason: 'no', requirement: empty }));
+    const { workspace } = fakeWorkspace();
+    const result = await gate(run(), { agent, workspace });
+    expect(result).toEqual({ outcome: 'again', reason: 'verdict and kind disagree' });
   });
 
   it('an agent that is not ok is again', async () => {

@@ -38,19 +38,27 @@ export async function gate(state: Run, deps: GateDeps): Promise<StageResult> {
     tools: TOOLS,
   });
   if (!reply.ok) {
-    return again(reply.reason);
+    const failed = again(reply.reason);
+    return failed;
   }
   const verdict = reply.value;
+  const contradicts = (verdict.verdict === 'green') !== (verdict.kind === 'ready');
+  if (contradicts) {
+    const confused = again('verdict and kind disagree');
+    return confused;
+  }
   if (verdict.verdict === 'green') {
     if (verdict.requirement.criteria.length === 0) {
-      return again('requirement has no criteria');
+      const bare = again('requirement has no criteria');
+      return bare;
     }
     const ready: StageResult = { outcome: 'done', reason: 'requirement ready', requirement: verdict.requirement };
     return ready;
   }
   const reason = verdict.questions.length > 0 ? verdict.questions.join('\n') : verdict.reason;
   if (reason.trim().length === 0) {
-    return again('red verdict without a question or a reason');
+    const silent = again('red verdict without a question or a reason');
+    return silent;
   }
   const red: StageResult = { outcome: 'red', reason };
   return red;

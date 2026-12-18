@@ -93,6 +93,36 @@ describe('build', () => {
     expect(calls.some((call) => call.startsWith('prepare'))).toBe(false);
   });
 
+  it('the first try of a pass prepares the workspace', async () => {
+    const { agent, requests } = fakeAgent(ok);
+    const { workspace, calls } = fakeWorkspace();
+    await build(run({ requirement }), { agent, workspace, checks: fakeChecks() });
+    expect(calls[0]).toBe('prepare factory/abc123-1');
+    expect(requests[0]?.prompt).toContain('current main branch');
+  });
+
+  it('a retry after red checks does not prepare the workspace and its prompt carries the check findings', async () => {
+    const { agent, requests } = fakeAgent(ok);
+    const { workspace, calls } = fakeWorkspace();
+    const failed = [finding({ what: 'unit', why: 'expected 1 got 2' })];
+    const state = run({ requirement, rounds: { builds: 1, tries: 1 }, findings: failed });
+    await build(state, { agent, workspace, checks: fakeChecks() });
+    expect(calls.some((call) => call.startsWith('prepare'))).toBe(false);
+    const prompt = requests[0]?.prompt ?? '';
+    expect(prompt).toContain('expected 1 got 2');
+    expect(prompt).toContain('holds your earlier attempt');
+  });
+
+  it('a merge finding prepares the workspace even on a retry', async () => {
+    const { agent, requests } = fakeAgent(ok);
+    const { workspace, calls } = fakeWorkspace();
+    const conflict = finding({ source: 'merge', rule: 'conflict', what: 'main moved' });
+    const state = run({ requirement, rounds: { builds: 1, tries: 1 }, findings: [conflict] });
+    await build(state, { agent, workspace, checks: fakeChecks() });
+    expect(calls[0]).toBe('prepare factory/abc123-1');
+    expect(requests[0]?.prompt).toContain('current main branch');
+  });
+
   it('a merge finding prepares the workspace again', async () => {
     const { agent } = fakeAgent(ok);
     const { workspace, calls } = fakeWorkspace();
