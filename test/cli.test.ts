@@ -12,7 +12,7 @@ import type { Env } from '../src/config.js';
 import type { Forge } from '../src/forge.js';
 import type { Stages } from '../src/graph.js';
 import { buildGraph } from '../src/graph.js';
-import { acquireLock, isRunId, newRunId, openCheckpointer } from '../src/runs.js';
+import { acquireLock, isRunId, newRunId, openCheckpointer, removeStaleLock } from '../src/runs.js';
 import type { Run, Stage, StageResult } from '../src/state.js';
 import { fakeAgent, fakeWorkspace, run as runState } from './stages/fakes.js';
 
@@ -132,10 +132,10 @@ describe('submit', () => {
   });
 
   it('strips escape sequences and control characters from every printed line', async () => {
-    const { stages } = fakeStages({ gate: [{ outcome: 'red', reason: 'which \u001b[31mtable\u001b[0m?\r\u0007' }] });
+    const { stages } = fakeStages({ gate: [{ outcome: 'red', reason: 'which \u001b[31mtable\u001b[0m?\r\u0007\u009b\u0085' }] });
     await main(['submit', 'do it'], deps({ stages: () => stages }));
     const text = lines.join('\n');
-    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/);
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
     expect(lines).toContain('  which table?');
   });
 
@@ -208,9 +208,10 @@ describe('resume', () => {
     saver.db.close();
     expect(first.calls.verify).toBe(0);
     const second = fakeStages();
-    const code = await main(['resume', id], deps({ stages: () => second.stages }));
+    const code = await main(['resume', id, 'some', 'advice'], deps({ stages: () => second.stages }));
     expect(code).toBe(0);
     expect(lines).toContain('continuing an interrupted run');
+    expect(lines).toContain('guidance ignored: the run was not paused');
     expect(second.calls.gate).toBe(0);
     expect(second.calls.deploy).toBe(1);
     expect(lines[lines.length - 1]).toBe(`done ${id}`);
@@ -345,6 +346,26 @@ describe('the run lock', () => {
     const code = await main(['resume', id, 'x'], deps({ stages: () => fakeStages().stages }));
     expect(code).toBe(1);
     expect(lines).toEqual([`error: run ${id} is already running`]);
+  });
+
+  it('a stale lock is removed only if it still holds the same dead pid right before the unlink', async () => {
+    const id = newRunId();
+    const lock = path.join(dataDir, 'runs', id, 'lock');
+    const dead = spawnSync('true').pid;
+    const release = await acquireLock(dataDir, id);
+    writeFileSync(lock, `${dead}\n`);
+    const raced = await removeStaleLock(lock, async () => {
+      writeFileSync(lock, `${process.pid}\n`);
+    });
+    expect(raced).toBe(false);
+    expect(readFileSync(lock, 'utf8')).toBe(`${process.pid}\n`);
+    const attempt = acquireLock(dataDir, id);
+    await expect(attempt).rejects.toThrow(`run ${id} is already running`);
+    writeFileSync(lock, `${dead}\n`);
+    const removed = await removeStaleLock(lock);
+    expect(removed).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+    await release();
   });
 
   it('the lock file holds the pid and a signal handler is set only while it is held', async () => {

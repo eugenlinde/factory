@@ -17,7 +17,7 @@ export type Workspace = {
   commitAndPush(message: string): Promise<string>;
   mergedMain(): Promise<string>;
   snapshot(): Promise<string>;
-  reviewCopy(): Promise<string>;
+  reviewCopy(sha: string): Promise<string>;
   changedFiles(): Promise<string[]>;
 };
 
@@ -73,6 +73,16 @@ function isProtected(file: string): boolean {
   const last = segments[segments.length - 1] ?? '';
   const protectedPath = folders.some((segment) => PROTECTED_DIRS.has(segment)) || PROTECTED_NAMES.has(last);
   return protectedPath;
+}
+
+function loadsInstructions(entry: string): boolean {
+  const rawSegments = entry.toLowerCase().split('/');
+  const segments = rawSegments.filter((segment) => segment.length > 0);
+  const last = segments[segments.length - 1] ?? '';
+  const isFile = !entry.endsWith('/');
+  const named = isFile && PROTECTED_NAMES.has(last);
+  const loads = named || segments.includes('.claude');
+  return loads;
 }
 
 function capRefusals(findings: Finding[]): Finding[] {
@@ -302,9 +312,11 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
   }
 
   async function ignoredFiles(): Promise<string[]> {
-    const raw = await text(['ls-files', '-z', '--others', '--ignored', '--exclude-standard']);
-    const files = raw.split('\0').filter((file) => file.length > 0);
-    return files;
+    const raw = await text(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+    const listed = raw.split('\0').filter((entry) => entry.length > 0);
+    const holdsOthers = (entry: string): boolean => listed.some((other) => other !== entry && other.startsWith(entry));
+    const entries = listed.filter((entry) => !entry.endsWith('/') || !holdsOthers(entry));
+    return entries;
   }
 
   async function refusals(config: ProjectConfig): Promise<Finding[]> {
@@ -327,9 +339,9 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     if (planted) {
       refuse('.git', 'git metadata entry in the work tree', 'A .git file or folder may not be created in the work tree.');
     }
-    const hiddenProtected = ignored.filter(isProtected);
-    for (const file of hiddenProtected) {
-      refuse(file, 'ignored protected path', 'Agent configuration and instruction files may not be created, even when git-ignored.');
+    const hiddenInstructions = ignored.filter(loadsInstructions);
+    for (const file of hiddenInstructions) {
+      refuse(file, 'ignored instruction file', 'Agent configuration and instruction files may not be created, even when git-ignored.');
     }
     for (const entry of entries) {
       const deleted = entry.status === 'D';
@@ -420,14 +432,16 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
     return snapshotDir;
   }
 
-  async function reviewCopy(): Promise<string> {
+  async function reviewCopy(sha: string): Promise<string> {
+    if (!SHA_PATTERN.test(sha)) {
+      throw new Error('Invalid commit sha');
+    }
+    const head = await text(['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (head.trim() !== sha) {
+      throw new Error('The commit to review is not the branch head');
+    }
     await rm(reviewDir, { recursive: true, force: true });
     await mkdir(reviewDir, { recursive: true });
-    const head = await text(['rev-parse', '--verify', 'HEAD^{commit}']);
-    const sha = head.trim();
-    if (!SHA_PATTERN.test(sha)) {
-      throw new Error('Workspace has no commit to review');
-    }
     const location = [`--git-dir=${gitDir}`, `--work-tree=${reviewDir}`];
     await text([...location, 'restore', `--source=${sha}`, '--worktree', '--', '.'], { bound: false, cwd: reviewDir });
     return reviewDir;

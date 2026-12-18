@@ -102,9 +102,9 @@ async function waitForCi(sha: string, required: string[], deps: VerifyDeps): Pro
   }
 }
 
-async function review(requirement: Requirement, deps: VerifyDeps): Promise<ReviewOutcome> {
+async function review(requirement: Requirement, sha: string, deps: VerifyDeps): Promise<ReviewOutcome> {
   const paths = await deps.changed();
-  const folder = await deps.workspace.reviewCopy();
+  const folder = await deps.workspace.reviewCopy(sha);
   const [template, rubric] = await Promise.all([readFile(REVIEW_TEMPLATE, 'utf8'), readFile(RUBRIC, 'utf8')]);
   const prompt = fillPrompt(template, {
     requirement: fence('requirement', describeRequirement(requirement)),
@@ -167,7 +167,7 @@ export async function verify(state: Run, deps: VerifyDeps): Promise<StageResult>
   });
   const kept = { ...change, pull };
   const config = await deps.workspace.trustedConfig();
-  const waits = [waitForCi(change.sha, config.requiredChecks, deps), review(requirement, deps)] as const;
+  const waits = [waitForCi(change.sha, config.requiredChecks, deps), review(requirement, change.sha, deps)] as const;
   const settled = await Promise.allSettled(waits);
   const [ciSettled, reviewSettled] = settled;
   if (ciSettled.status === 'rejected') {

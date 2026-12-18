@@ -76,15 +76,27 @@ function isAlive(pid: number): boolean {
   return true;
 }
 
-async function isStale(file: string): Promise<boolean> {
-  const content = await readFile(file, 'utf8').catch(() => '');
-  const text = content.trim();
-  if (!PID_PATTERN.test(text)) {
+async function lockContent(file: string): Promise<string | null> {
+  const content = await readFile(file, 'utf8').catch(() => null);
+  return content;
+}
+
+export async function removeStaleLock(file: string, beforeUnlink: () => Promise<void> = async () => undefined): Promise<boolean> {
+  const seen = await lockContent(file);
+  if (seen === null) {
     return false;
   }
-  const alive = isAlive(Number(text));
-  const stale = !alive;
-  return stale;
+  const text = seen.trim();
+  if (!PID_PATTERN.test(text) || isAlive(Number(text))) {
+    return false;
+  }
+  await beforeUnlink();
+  const current = await lockContent(file);
+  if (current !== seen) {
+    return false;
+  }
+  await rm(file, { force: true });
+  return true;
 }
 
 async function createLock(file: string, id: string): Promise<void> {
@@ -104,8 +116,8 @@ export async function acquireLock(dataDir: string, id: string): Promise<() => Pr
   const directory = runDirectory(dataDir, id);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const file = path.join(directory, 'lock');
-  if (existsSync(file) && (await isStale(file))) {
-    await rm(file, { force: true });
+  if (existsSync(file)) {
+    await removeStaleLock(file);
   }
   await createLock(file, id);
   const onSignal = (signal: NodeJS.Signals): void => {

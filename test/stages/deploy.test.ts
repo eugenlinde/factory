@@ -257,8 +257,18 @@ describe('deploy', () => {
     expect(forge.merge).not.toHaveBeenCalled();
   });
 
-  it('a pull that is already merged is not merged again and is deployed', async () => {
+  it('a pull that was merged at another head is back with a head-moved finding and is not deployed', async () => {
     const { deps, forge, commands } = setup({ alreadyMerged: true, head: 'f'.repeat(40) });
+    const result = await deploy(run({ change }), deps);
+    expect(result.outcome).toBe('back');
+    expect(result.reason).toBe('pull request head moved');
+    expect(result.findings?.[0]?.rule).toBe('head-moved');
+    expect(forge.merge).not.toHaveBeenCalled();
+    expect(commands).toEqual([]);
+  });
+
+  it('a pull that is already merged is not merged again and is deployed', async () => {
+    const { deps, forge, commands } = setup({ alreadyMerged: true });
     const result = await deploy(run({ change }), deps);
     expect(result).toEqual({ outcome: 'done', reason: 'deployed', change });
     expect(forge.pull).toHaveBeenCalledWith(7);

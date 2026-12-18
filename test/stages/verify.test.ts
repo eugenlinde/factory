@@ -50,19 +50,21 @@ function setup(over: { ci?: { state: CiState; failed?: CiFailure[] }[]; reply?: 
   const { agent, requests } = fakeAgent((over.reply ?? { ok: true, value: clean }) as never);
   const required = over.required ?? ['build'];
   const { workspace } = fakeWorkspace({ trustedConfig: vi.fn(async () => ({ ...config, requiredChecks: required })) });
+  const reviewCopy = vi.mocked(workspace.reviewCopy);
   let clock = 0;
   const sleep = vi.fn(async (ms: number) => {
     clock += ms;
   });
   const deps = { forge, agent, workspace, changed: async () => ['src/goal.ts', 'test/goal.test.ts'], sleep, now: () => clock };
-  const fake = { forge, requests, sleep, deps };
+  const fake = { forge, requests, sleep, deps, reviewCopy };
   return fake;
 }
 
 describe('verify', () => {
   it('green CI and no findings is done and the pull body gets the review summary', async () => {
-    const { forge, deps, requests } = setup();
+    const { forge, deps, requests, reviewCopy } = setup();
     const result = await verify(state(), deps);
+    expect(reviewCopy).toHaveBeenCalledWith(change.sha);
     expect(result).toEqual({ outcome: 'done', reason: 'verified', change: { ...change, pull: 7 }, findings: [] });
     expect(forge.openPull).toHaveBeenCalledWith({ branch: change.branch, title: 'Add a goal', body: pullBody(state(), null) });
     const body = vi.mocked(forge.setPullBody).mock.calls[0];

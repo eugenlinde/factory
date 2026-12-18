@@ -204,6 +204,9 @@ async function resume(args: string[], deps: CliDeps, say: (line: string) => void
     if (!before.paused) {
       say('continuing an interrupted run');
     }
+    if (!before.paused && guidance.length > 0) {
+      say('guidance ignored: the run was not paused');
+    }
     const code = await withRun(dataDir, runId, async (saver) => {
       const graph = buildGraph(stages).compile({ checkpointer: saver });
       const config = threadConfig(runId);

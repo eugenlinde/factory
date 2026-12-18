@@ -177,7 +177,8 @@ describe('graph', () => {
     const result = await graph.invoke(new Command({ resume: 'the host is back' }), config);
     expect(result.status).toBe('done');
     expect(result.undeployed).toBe(false);
-    expect(vi.mocked(forge.merge).mock.calls.length).toBe(merges);
+    const mergesAfter = vi.mocked(forge.merge).mock.calls.length;
+    expect(mergesAfter).toBe(merges);
     expect(calls.build).toBe(merges);
   });
 });

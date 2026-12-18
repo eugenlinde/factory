@@ -134,12 +134,12 @@ async function isMergeable(pull: number, deps: DeployDeps): Promise<boolean> {
 
 async function mergePull(change: Change, pull: number, deps: DeployDeps): Promise<StageResult | null> {
   const current = await deps.forge.pull(pull);
-  if (current.merged) {
-    return null;
-  }
   if (current.headSha !== change.sha) {
     const moved = mergeBack('pull request head moved', change, mergeFinding('head-moved', 'the pull request head is not the verified commit'));
     return moved;
+  }
+  if (current.merged) {
+    return null;
   }
   const mergeable = await isMergeable(pull, deps);
   if (!mergeable) {

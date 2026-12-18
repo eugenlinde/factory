@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,7 @@ function git(cwd: string, ...args: string[]): string {
   return output;
 }
 
-type Pull = { number: number; branch: string; merged: boolean };
+type Pull = { number: number; branch: string; merged: boolean; mergedHead: string };
 type Merge = { pull: number; body: Record<string, unknown> };
 
 let root: string;
@@ -59,6 +59,7 @@ function seedRemote(): void {
   const graph = { checks: [{ name: 'test', command: 'true' }], writablePaths: ['src'], requiredChecks: ['ci/test'], deploy: { command: './deploy.sh' } };
   writeFileSync(path.join(seed, '.factory/graph.json'), JSON.stringify(graph));
   writeFileSync(path.join(seed, 'src/a.txt'), 'a\n');
+  writeFileSync(path.join(seed, '.gitignore'), 'node_modules/\n');
   git(seed, 'add', '-A');
   git(seed, 'commit', '-q', '-m', 'seed');
   git(seed, 'push', '-q', 'origin', 'main');
@@ -85,7 +86,7 @@ function answer(response: ServerResponse, status: number, body: unknown): void {
 }
 
 function pullView(pull: Pull): Record<string, unknown> {
-  const head = pull.merged ? '0'.repeat(40) : remoteRef(`refs/heads/${pull.branch}`);
+  const head = pull.merged ? pull.mergedHead : remoteRef(`refs/heads/${pull.branch}`);
   const view = { number: pull.number, merged: pull.merged, mergeable: !pull.merged, head: { ref: pull.branch, sha: head }, base: { ref: 'main' } };
   return view;
 }
@@ -108,7 +109,7 @@ async function forgeStub(request: IncomingMessage, response: ServerResponse): Pr
   if (method === 'POST' && url === `${API}/pulls`) {
     const sent = JSON.parse(body) as Record<string, unknown>;
     opened.push(sent);
-    const pull: Pull = { number: pulls.length + 1, branch: String(sent.head), merged: false };
+    const pull: Pull = { number: pulls.length + 1, branch: String(sent.head), merged: false, mergedHead: '' };
     pulls.push(pull);
     answer(response, 201, { number: pull.number });
     return;
@@ -120,6 +121,7 @@ async function forgeStub(request: IncomingMessage, response: ServerResponse): Pr
     merges.push({ pull: pull.number, body: sent });
     git(remoteDir, 'update-ref', 'refs/heads/main', String(sent.head_commit_id));
     pull.merged = true;
+    pull.mergedHead = String(sent.head_commit_id);
     answer(response, 200, {});
     return;
   }
@@ -155,6 +157,9 @@ const runContainer = async (request: ContainerRequest): Promise<ContainerResult>
   if (role === 'build') {
     builds += 1;
     writeFileSync(path.join(request.workdir, 'src/feature.txt'), `feature ${builds}\n`);
+    const dependency = path.join(request.workdir, 'node_modules/pkg/.github');
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(path.join(dependency, 'FUNDING.yml'), 'x\n');
     const built = reply({ summary: 'added the feature file' });
     return built;
   }
@@ -252,6 +257,10 @@ describe('end to end', () => {
     expect(remoteRef(`${head}^`)).toBe(main0);
     const count = git(remoteDir, 'rev-list', '--count', `${main0}..${head}`).trim();
     expect(count).toBe('1');
+    const committed = git(remoteDir, 'ls-tree', '-r', '--name-only', head);
+    expect(committed).not.toContain('node_modules');
+    const dependency = path.join(dataDir, 'runs', id, 'repo', 'node_modules/pkg/.github/FUNDING.yml');
+    expect(existsSync(dependency)).toBe(true);
     expect(opened).toHaveLength(1);
     expect(opened[0]).toMatchObject({ head: branch, base: 'main', title: 'Add a feature file' });
     expect(merges).toEqual([{ pull: 1, body: { Do: 'merge', delete_branch_after_merge: true, head_commit_id: head } }]);
@@ -282,8 +291,8 @@ describe('end to end', () => {
     expect(first).toBe(2);
     const id = runIdOf();
     expect(lines).toContain(`paused ${id} at deploy (escape)`);
-    const mergedBefore = merges.length;
-    expect(mergedBefore).toBeGreaterThan(0);
+    const mergedPulls = merges.map((entry) => entry.pull);
+    expect(mergedPulls).toEqual([1, 2]);
     lines = [];
     await cli(['status', id]);
     expect(lines).toContain('undeployed');
@@ -292,6 +301,7 @@ describe('end to end', () => {
     const second = await cli(['resume', id, 'the host is back']);
     expect(second).toBe(0);
     expect(lines).toContain('deploy done: deployed');
-    expect(merges).toHaveLength(mergedBefore);
+    const mergedAfter = merges.map((entry) => entry.pull);
+    expect(mergedAfter).toEqual([1, 2]);
   });
 });

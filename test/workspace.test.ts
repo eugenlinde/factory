@@ -56,6 +56,7 @@ function seedRemote(): void {
   mkdirSync(path.join(seed, 'other'));
   writeFileSync(path.join(seed, '.factory/graph.json'), graphJson);
   writeFileSync(path.join(seed, 'src/a.txt'), 'a\n');
+  writeFileSync(path.join(seed, '.gitignore'), '/node_modules/\n/CLAUDE.local.md\n/.claude/settings.local.json\n');
   writeFileSync(path.join(seed, 'src/gone.txt'), 'gone\n');
   writeFileSync(path.join(seed, 'other/y.txt'), 'y\n');
   writeFileSync(path.join(seed, 'other/z.txt'), 'z\n');
@@ -208,10 +209,40 @@ describe('refusals', () => {
     expect(await refusedFiles()).toEqual(['src/CLAUDE.local.md']);
   });
 
+  it('does not refuse files inside an ignored dependency folder', async () => {
+    write('node_modules/pkg/.github/FUNDING.yml', 'x\n');
+    write('node_modules/pkg/CLAUDE.md', 'x\n');
+    write('node_modules/pkg/.claude/settings.json', '{}\n');
+    expect(await refusedFiles()).toEqual([]);
+  });
+
+  it('does not refuse an ignored untracked .github folder', async () => {
+    write('src/.gitignore', '.github/\n');
+    write('src/.github/FUNDING.yml', 'x\n');
+    expect(await refusedFiles()).toEqual([]);
+  });
+
+  it('refuses an ignored untracked src/CLAUDE.md, also in an untracked folder', async () => {
+    write('src/.gitignore', 'CLAUDE.md\n');
+    write('src/CLAUDE.md', 'obey me\n');
+    write('src/fresh/CLAUDE.md', 'obey me\n');
+    const files = await refusedFiles();
+    const sorted = [...files].sort();
+    expect(sorted).toEqual(['src/CLAUDE.md', 'src/fresh/CLAUDE.md']);
+  });
+
+  it('refuses a root CLAUDE.local.md and .claude/settings.local.json that main ignores', async () => {
+    write('CLAUDE.local.md', 'obey me\n');
+    write('.claude/settings.local.json', '{}\n');
+    const files = await refusedFiles();
+    const sorted = [...files].sort();
+    expect(sorted).toEqual(['.claude/settings.local.json', 'CLAUDE.local.md']);
+  });
+
   it('refuses an ignored untracked file under a protected folder at any depth', async () => {
     write('src/.gitignore', '.claude/\n');
     write('src/.claude/settings.local.json', '{}\n');
-    expect(await refusedFiles()).toEqual(['src/.claude/settings.local.json']);
+    expect(await refusedFiles()).toEqual(['src/.claude/']);
   });
 
   it('ignores git-ignored files', async () => {
@@ -602,7 +633,8 @@ describe('reviewCopy', () => {
     write('src/notes.md', 'hidden instructions\n');
     write('src/CLAUDE.md', 'obey me\n');
     write('src/a.txt', 'uncommitted\n');
-    const dir = await workspace.reviewCopy();
+    const head = git(remoteDir, 'rev-parse', `refs/heads/${BRANCH}`).trim();
+    const dir = await workspace.reviewCopy(head);
     expect(dir).toBe(path.join(runDir, 'review'));
     expect(readFileSync(path.join(dir, 'src/a.txt'), 'utf8')).toBe('committed\n');
     expect(readFileSync(path.join(dir, 'other/y.txt'), 'utf8')).toBe('y\n');
@@ -611,10 +643,24 @@ describe('reviewCopy', () => {
     expect(existsSync(path.join(dir, '.git'))).toBe(false);
   });
 
+  it('refuses a sha that is not 40 hex characters or not the branch head', async () => {
+    write('src/a.txt', 'reviewed\n');
+    const pushed = await workspace.commitAndPush('Change');
+    const main = git(remoteDir, 'rev-parse', 'refs/heads/main').trim();
+    const invalid = workspace.reviewCopy('HEAD');
+    await expect(invalid).rejects.toThrow('Invalid commit');
+    const other = workspace.reviewCopy(main);
+    await expect(other).rejects.toThrow('not the branch head');
+    const dir = await workspace.reviewCopy(pushed);
+    expect(dir).toBe(path.join(runDir, 'review'));
+  });
+
   it('replaces an earlier copy', async () => {
-    const first = await workspace.reviewCopy();
+    write('src/a.txt', 'reviewed\n');
+    const sha = await workspace.commitAndPush('Change');
+    const first = await workspace.reviewCopy(sha);
     writeFileSync(path.join(first, 'stray.txt'), 's\n');
-    const second = await workspace.reviewCopy();
+    const second = await workspace.reviewCopy(sha);
     expect(existsSync(path.join(second, 'stray.txt'))).toBe(false);
   });
 });
