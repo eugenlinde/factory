@@ -15,7 +15,7 @@ on:
 env:
   CORE_REPO: owner/factory
   CORE_URL: ""
-  CORE_REF: v0.4.1
+  CORE_REF: v0.5.0
   REPO: ${{ github.repository }}
 
 jobs:
