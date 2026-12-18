@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CiState, Forge } from '../../src/forge.js';
+import type { CiFailure, CiState, Forge } from '../../src/forge.js';
 import { CI_POLL_MS, CI_TIMEOUT_MS } from '../../src/limits.js';
 import { pullBody, pullTitle, verify } from '../../src/stages/verify.js';
 import { config, fakeAgent, fakeWorkspace, run } from './fakes.js';
@@ -25,7 +25,9 @@ function state() {
   return value;
 }
 
-function fakeForge(states: { state: CiState; failed?: string[] }[]) {
+const failure = (context: string, description = '', targetUrl = ''): CiFailure => ({ context, description, targetUrl });
+
+function fakeForge(states: { state: CiState; failed?: CiFailure[] }[]) {
   let index = 0;
   const forge: Forge = {
     openPull: vi.fn(async () => 7),
@@ -42,7 +44,7 @@ function fakeForge(states: { state: CiState; failed?: string[] }[]) {
   return forge;
 }
 
-function setup(over: { ci?: { state: CiState; failed?: string[] }[]; reply?: unknown; required?: string[] } = {}) {
+function setup(over: { ci?: { state: CiState; failed?: CiFailure[] }[]; reply?: unknown; required?: string[] } = {}) {
   const forge = fakeForge(over.ci ?? [{ state: 'success' }]);
   const { agent, requests } = fakeAgent((over.reply ?? { ok: true, value: clean }) as never);
   const required = over.required ?? ['build'];
@@ -71,7 +73,7 @@ describe('verify', () => {
   });
 
   it('a failed CI context is back with a ci finding', async () => {
-    const { deps, forge } = setup({ ci: [{ state: 'pending' }, { state: 'failure', failed: ['build'] }] });
+    const { deps, forge } = setup({ ci: [{ state: 'pending' }, { state: 'failure', failed: [failure('build')] }] });
     const result = await verify(state(), deps);
     expect(result.outcome).toBe('back');
     expect(result.reason).toBe('1 finding(s)');
@@ -92,7 +94,7 @@ describe('verify', () => {
   });
 
   it('a failed CI and review findings come back together', async () => {
-    const { deps } = setup({ ci: [{ state: 'failure', failed: ['build', 'lint'] }], reply: { ok: true, value: { ...clean, findings: [issue] } } });
+    const { deps } = setup({ ci: [{ state: 'failure', failed: [failure('build'), failure('lint')] }], reply: { ok: true, value: { ...clean, findings: [issue] } } });
     const result = await verify(state(), deps);
     expect(result.reason).toBe('3 finding(s)');
     expect(result.findings?.map((item) => item.source)).toEqual(['ci', 'ci', 'review']);
@@ -172,6 +174,33 @@ describe('verify', () => {
     expect(noChange.outcome).toBe('again');
     expect(noRequirement.outcome).toBe('again');
     expect(forge.openPull).not.toHaveBeenCalled();
+  });
+
+  it('a CI finding carries the description and the target url of the status, each cut to 300 characters', async () => {
+    const long = `https://ci.example.invalid/${'x'.repeat(400)}`;
+    const { deps } = setup({ ci: [{ state: 'failure', failed: [failure('build', 'Failing after 12s', long)] }] });
+    const result = await verify(state(), deps);
+    const why = result.findings?.[0]?.why ?? '';
+    expect(why).toContain('required check failed');
+    expect(why).toContain('Failing after 12s');
+    expect(why).toContain(long.slice(0, 300));
+    expect(why).not.toContain(long.slice(0, 301));
+  });
+
+  it('up to 3 failed CI polls in a row are tolerated', async () => {
+    const { deps, sleep } = setup();
+    let polls = 0;
+    deps.forge.ciState = vi.fn(async () => {
+      polls += 1;
+      if (polls <= 3) {
+        throw new Error('forge hiccup');
+      }
+      return { state: 'success' as CiState, failed: [] };
+    });
+    const result = await verify(state(), deps);
+    expect(result.outcome).toBe('done');
+    expect(polls).toBe(4);
+    expect(sleep).toHaveBeenCalledTimes(3);
   });
 
   it('a rejection of the CI wait is thrown and the review is not left unhandled', async () => {

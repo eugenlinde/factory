@@ -27,6 +27,11 @@ describe('readEnv', () => {
     expect(env.agentImage).toBe('factory-graph-agent');
   });
 
+  it('strips trailing slashes from FORGE_URL', () => {
+    const env = readEnv({ ...validEnv, FORGE_URL: 'https://forge.example/git//' });
+    expect(env.forgeUrl).toBe('https://forge.example/git');
+  });
+
   it('prefers ANTHROPIC_API_KEY when both Claude variables are set', () => {
     const env = readEnv({ ...validEnv, ANTHROPIC_API_KEY: 'key-secret' });
     expect(env.claudeAuth).toEqual({ name: 'ANTHROPIC_API_KEY', value: 'key-secret' });

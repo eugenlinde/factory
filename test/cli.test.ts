@@ -6,7 +6,7 @@ import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../src/cli.js';
 import type { CliDeps } from '../src/cli.js';
-import { wireStages } from '../src/wire.js';
+import { guarded, wireStages } from '../src/wire.js';
 import type { Parts } from '../src/wire.js';
 import type { Env } from '../src/config.js';
 import type { Forge } from '../src/forge.js';
@@ -523,6 +523,24 @@ function fakeParts() {
   const fake = { parts: parts as unknown as Parts, mocks: parts, forge, workspace };
   return fake;
 }
+
+describe('guarded', () => {
+  it('keeps at most 100 findings of a stage result', async () => {
+    const many = Array.from({ length: 150 }, (_, index) => ({
+      source: 'review' as const,
+      rule: 'no-test',
+      file: null,
+      line: null,
+      what: `w${index}`,
+      why: 'y',
+    }));
+    const { stages } = fakeStages({ verify: [{ outcome: 'back', reason: 'many', findings: many }] });
+    const wrapped = guarded(stages, { secrets: [], say: () => undefined });
+    const result = await wrapped.verify(runState());
+    expect(result.findings).toHaveLength(100);
+    expect(result.findings?.[99]?.what).toBe('w99');
+  });
+});
 
 describe('wireStages', () => {
   it('gives the forge token only to the forge and the workspace remote', async () => {

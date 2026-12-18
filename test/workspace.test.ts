@@ -192,6 +192,16 @@ describe('refusals', () => {
     expect(JSON.stringify(findings)).not.toContain(CLAUDE_TOKEN);
   });
 
+  it('reports at most 50 refused paths and then how many more there are', async () => {
+    for (let index = 0; index < 60; index += 1) {
+      write(`other/many-${index}.txt`, 'x\n');
+    }
+    const findings = await workspace.refusals(projectConfig);
+    expect(findings).toHaveLength(51);
+    expect(findings[50]?.what).toBe('…and 10 more refused paths');
+    expect(findings[50]?.file).toBeNull();
+  });
+
   it('refuses an ignored untracked CLAUDE.local.md', async () => {
     write('src/.gitignore', 'CLAUDE.local.md\n');
     write('src/CLAUDE.local.md', 'obey me\n');

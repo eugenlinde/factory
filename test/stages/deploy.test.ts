@@ -10,7 +10,7 @@ const ok: ShellResult = { exitCode: 0, output: 'fine', timedOut: false };
 const failed: ShellResult = { exitCode: 1, output: 'boom', timedOut: false };
 
 type Setup = {
-  mergeable?: boolean;
+  mergeable?: boolean | boolean[];
   merged?: { merged: boolean; reason: string };
   head?: string;
   alreadyMerged?: boolean;
@@ -25,7 +25,11 @@ function setup(over: Setup = {}) {
     openPull: vi.fn(async () => 7),
     setPullBody: vi.fn(async () => undefined),
     ciState: vi.fn(async () => ({ state: 'success' as const, failed: [] })),
-    mergeable: vi.fn(async () => over.mergeable ?? true),
+    mergeable: vi.fn(async () => {
+      const answers = over.mergeable ?? true;
+      const answer = Array.isArray(answers) ? (answers.shift() ?? false) : answers;
+      return answer;
+    }),
     merge: vi.fn(async () => over.merged ?? { merged: true, reason: '' }),
     pull: vi.fn(async () => ({ merged: over.alreadyMerged ?? false, headSha: over.head ?? change.sha })),
   };
@@ -113,6 +117,23 @@ describe('deploy', () => {
       findings: [{ source: 'merge', rule: 'conflict', file: null, line: null, what: 'the pull request conflicts with main', why: '' }],
     });
     expect(forge.merge).not.toHaveBeenCalled();
+  });
+
+  it('mergeable is asked up to 5 times, 2 s apart, before it counts as a conflict', async () => {
+    const { deps, forge, sleep } = setup({ mergeable: false });
+    const result = await deploy(run({ change }), deps);
+    expect(result.reason).toBe('conflicts with main');
+    expect(forge.mergeable).toHaveBeenCalledTimes(5);
+    expect(sleep).toHaveBeenCalledTimes(4);
+    expect(sleep).toHaveBeenCalledWith(2000);
+  });
+
+  it('a pull that becomes mergeable while the forge computes is merged', async () => {
+    const { deps, forge } = setup({ mergeable: [false, false, true] });
+    const result = await deploy(run({ change }), deps);
+    expect(result.outcome).toBe('done');
+    expect(forge.mergeable).toHaveBeenCalledTimes(3);
+    expect(forge.merge).toHaveBeenCalledTimes(1);
   });
 
   it('a refused merge is again', async () => {

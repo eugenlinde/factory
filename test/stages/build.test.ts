@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChecksResult } from '../../src/checks.js';
+import { advance } from '../../src/route.js';
 import { build } from '../../src/stages/build.js';
 import { config, fakeAgent, fakeWorkspace, finding, run } from './fakes.js';
 
@@ -115,14 +116,31 @@ describe('build', () => {
     expect(prompt).toContain('holds your earlier attempt');
   });
 
-  it('a merge finding prepares the workspace even on a retry', async () => {
+  it('a merge finding does not prepare the workspace again on a retry', async () => {
     const { agent, requests } = fakeAgent(ok);
     const { workspace, calls } = fakeWorkspace();
+    const change = { branch: 'factory/abc123-1', sha: 'old', pull: 3 };
     const conflict = finding({ source: 'merge', rule: 'conflict', what: 'main moved' });
-    const state = run({ requirement, rounds: { builds: 1, tries: 1 }, findings: [conflict] });
+    const state = run({ requirement, change, rounds: { builds: 2, tries: 1 }, findings: [conflict] });
     await build(state, { agent, workspace, checks: fakeChecks() });
-    expect(calls[0]).toBe('prepare factory/abc123-1');
-    expect(requests[0]?.prompt).toContain('current main branch');
+    expect(calls.some((call) => call.startsWith('prepare'))).toBe(false);
+    expect(requests[0]?.prompt).toContain('holds your earlier attempt');
+  });
+
+  it('red checks on a repair pass keep the review findings for the next try', async () => {
+    const { agent } = fakeAgent(ok);
+    const { workspace } = fakeWorkspace();
+    const review = finding({ source: 'review', rule: 'no-test', what: 'no zero case' });
+    const failed = [finding({ what: 'unit', why: 'expected 1 got 2' })];
+    const change = { branch: 'factory/abc123-1', sha: 'old', pull: 3 };
+    const state = run({ requirement, change, rounds: { builds: 2, tries: 0 }, findings: [review] });
+    const result = await build(state, { agent, workspace, checks: fakeChecks({ green: false, findings: failed }) });
+    const after = { ...state, ...advance(state, 'build', result) };
+    const retry = fakeAgent(ok);
+    await build(after, { agent: retry.agent, workspace, checks: fakeChecks() });
+    const prompt = retry.requests[0]?.prompt ?? '';
+    expect(prompt).toContain('no zero case');
+    expect(prompt).toContain('expected 1 got 2');
   });
 
   it('a merge finding prepares the workspace again', async () => {

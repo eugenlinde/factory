@@ -96,7 +96,7 @@ export function readEnv(source: Record<string, string | undefined>): Env {
     throw new Error('Invalid environment: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY is required');
   }
   const env: Env = {
-    forgeUrl: data.FORGE_URL,
+    forgeUrl: data.FORGE_URL.replace(/\/+$/, ''),
     forgeToken: data.FORGE_TOKEN,
     forgeRepo: data.FORGE_REPO,
     claudeAuth,

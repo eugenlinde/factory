@@ -92,6 +92,21 @@ describe('openPull', () => {
     expect(seen.some((entry) => entry.method === 'POST')).toBe(false);
   });
 
+  it('reads the next page after a short page and stops only on an empty one', async () => {
+    answers[`GET ${API}/pulls?state=open&limit=50&page=1`] = { status: 200, body: [{ number: 3, base: { ref: 'main' }, head: { ref: 'other' } }] };
+    answers[`GET ${API}/pulls?state=open&limit=50&page=2`] = {
+      status: 200,
+      body: [{ number: 9, base: { ref: 'main' }, head: { ref: 'factory/x' } }],
+    };
+    const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
+    expect(number).toBe(9);
+    answers[`GET ${API}/pulls?state=open&limit=50&page=1`] = { status: 200, body: [{ number: 3, base: { ref: 'main' }, head: { ref: 'other' } }] };
+    answers[`GET ${API}/pulls?state=open&limit=50&page=2`] = { status: 200, body: [] };
+    answers[`POST ${API}/pulls`] = { status: 201, body: { number: 10 } };
+    const created = await forge().openPull({ branch: 'factory/y', title: 'T', body: 'B' });
+    expect(created).toBe(10);
+  });
+
   it('returns the existing pull when the forge answers 409 to the POST', async () => {
     const first = `GET ${API}/pulls?state=open&limit=50&page=1`;
     answers[first] = [
@@ -118,6 +133,7 @@ describe('openPull', () => {
       status: 200,
       body: [{ number: 5, base: { ref: 'dev' }, head: { ref: 'factory/x' } }],
     };
+    answers[`GET ${API}/pulls?state=open&limit=50&page=2`] = { status: 200, body: [] };
     answers[`POST ${API}/pulls`] = { status: 201, body: { number: 6 } };
     const number = await forge().openPull({ branch: 'factory/x', title: 'T', body: 'B' });
     expect(number).toBe(6);
@@ -148,7 +164,7 @@ describe('setPullBody', () => {
 });
 
 describe('ciState', () => {
-  const status = (statuses: { context: string; status: string }[]) => {
+  const status = (statuses: { context: string; status: string; description?: string; target_url?: string }[]) => {
     answers[`GET ${API}/commits/${SHA}/status`] = { status: 200, body: { state: 'success', statuses } };
   };
 
@@ -187,7 +203,18 @@ describe('ciState', () => {
       { context: 'c', status: 'success' },
     ]);
     const outcome = await forge().ciState(SHA, ['a', 'b', 'c']);
-    expect(outcome).toEqual({ state: 'failure', failed: ['a', 'b'] });
+    const names = outcome.failed.map((entry) => entry.context);
+    expect(outcome.state).toBe('failure');
+    expect(names).toEqual(['a', 'b']);
+  });
+
+  it('a failed context carries its description and target url', async () => {
+    status([{ context: 'a', status: 'failure', description: 'Failing after 3s', target_url: 'https://ci.example.invalid/1' }, { context: 'b', status: 'error' }]);
+    const outcome = await forge().ciState(SHA, ['a', 'b']);
+    expect(outcome.failed).toEqual([
+      { context: 'a', description: 'Failing after 3s', targetUrl: 'https://ci.example.invalid/1' },
+      { context: 'b', description: '', targetUrl: '' },
+    ]);
   });
 
   it('uses the first entry of a repeated context as the newest', async () => {
@@ -205,7 +232,9 @@ describe('ciState', () => {
       { context: 'a', status: 'success' },
     ]);
     const outcome = await forge().ciState(SHA, ['a']);
-    expect(outcome).toEqual({ state: 'failure', failed: ['a'] });
+    expect(outcome.state).toBe('failure');
+    const names = outcome.failed.map((entry) => entry.context);
+    expect(names).toEqual(['a']);
   });
 
   it('is pending for a status outside the known set', async () => {
@@ -271,11 +300,17 @@ describe('merge', () => {
     expect(sent).toEqual({ Do: 'merge', delete_branch_after_merge: true, head_commit_id: SHA });
   });
 
-  it('a 405 on merge is merged false', async () => {
-    answers[`POST ${API}/pulls/9/merge`] = { status: 405, body: { message: 'not allowed' } };
+  it('a 405 on merge is merged false and names the forge message on one line', async () => {
+    answers[`POST ${API}/pulls/9/merge`] = { status: 405, body: { message: 'not allowed:\nbranch protected' } };
     const result = await forge().merge(9, SHA);
     expect(result.merged).toBe(false);
-    expect(result.reason).toContain('405');
+    expect(result.reason).toBe('Merge refused with HTTP 405: not allowed: branch protected');
+  });
+
+  it('a long forge message is cut to 300 characters', async () => {
+    answers[`POST ${API}/pulls/9/merge`] = { status: 409, body: { message: 'm'.repeat(500) } };
+    const result = await forge().merge(9, SHA);
+    expect(result.reason).toBe(`Merge refused with HTTP 409: ${'m'.repeat(300)}`);
   });
 
   it('a 409 on merge is merged false', async () => {

@@ -16,11 +16,24 @@ export function fingerprint(findings: Finding[]): string {
   return digest;
 }
 
-function carried(result: StageResult): Partial<Run> {
+const BUILD_SOURCES: Finding['source'][] = ['diff', 'checks'];
+
+function carriedFindings(state: Run, stage: Stage, result: StageResult): Finding[] | undefined {
+  const findings = result.findings;
+  if (findings === undefined || stage !== 'build' || result.outcome !== 'again') {
+    return findings;
+  }
+  const kept = state.findings.filter((finding) => !BUILD_SOURCES.includes(finding.source));
+  const merged = [...kept, ...findings];
+  return merged;
+}
+
+function carried(state: Run, stage: Stage, result: StageResult): Partial<Run> {
   const carry: Partial<Run> = {};
+  const findings = carriedFindings(state, stage, result);
   if (result.requirement !== undefined) carry.requirement = result.requirement;
   if (result.change !== undefined) carry.change = result.change;
-  if (result.findings !== undefined) carry.findings = result.findings;
+  if (findings !== undefined) carry.findings = findings;
   return carry;
 }
 
@@ -81,7 +94,7 @@ function advanceDone(state: Run, stage: Stage, result: StageResult): Partial<Run
 }
 
 export function advance(state: Run, stage: Stage, result: StageResult): Partial<Run> {
-  const carry = carried(result);
+  const carry = carried(state, stage, result);
   const plain = { last: { stage, outcome: result.outcome, reason: result.reason } };
   const handlers: Record<StageResult['outcome'], () => Partial<Run>> = {
     done: () => advanceDone(state, stage, result),

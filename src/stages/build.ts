@@ -62,7 +62,7 @@ export async function build(state: Run, deps: BuildDeps): Promise<StageResult> {
   }
   const merged = state.findings.some((finding) => finding.source === 'merge');
   const branch = branchName(state);
-  const fresh = (state.change === null && state.rounds.tries === 0) || merged;
+  const fresh = (state.change === null || merged) && state.rounds.tries === 0;
   if (fresh) {
     await workspace.prepare(branch);
   }

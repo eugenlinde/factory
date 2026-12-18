@@ -16,6 +16,8 @@ export type DeployDeps = {
 type DeployConfig = { command: string; rollback: string | null; healthUrl: string | null };
 
 const HEALTH_POLL_MS = 2000;
+const MERGEABLE_TRIES = 5;
+const MERGEABLE_POLL_MS = 2000;
 const OUTPUT_TAIL = 4000;
 
 function again(reason: string, change: Run['change']): StageResult {
@@ -117,6 +119,19 @@ async function deployMerged(change: Run['change'], config: DeployConfig, deps: D
   return back;
 }
 
+async function isMergeable(pull: number, deps: DeployDeps): Promise<boolean> {
+  for (let attempt = 1; attempt <= MERGEABLE_TRIES; attempt += 1) {
+    const mergeable = await deps.forge.mergeable(pull);
+    if (mergeable) {
+      return true;
+    }
+    if (attempt < MERGEABLE_TRIES) {
+      await deps.sleep(MERGEABLE_POLL_MS);
+    }
+  }
+  return false;
+}
+
 async function mergePull(change: Change, pull: number, deps: DeployDeps): Promise<StageResult | null> {
   const current = await deps.forge.pull(pull);
   if (current.merged) {
@@ -126,7 +141,7 @@ async function mergePull(change: Change, pull: number, deps: DeployDeps): Promis
     const moved = mergeBack('pull request head moved', change, mergeFinding('head-moved', 'the pull request head is not the verified commit'));
     return moved;
   }
-  const mergeable = await deps.forge.mergeable(pull);
+  const mergeable = await isMergeable(pull, deps);
   if (!mergeable) {
     const conflict = mergeBack('conflicts with main', change, mergeFinding('conflict', 'the pull request conflicts with main'));
     return conflict;

@@ -1,11 +1,12 @@
 import type { Env } from './config.js';
 
 export type CiState = 'pending' | 'success' | 'failure';
+export type CiFailure = { context: string; description: string; targetUrl: string };
 
 export type Forge = {
   openPull(input: { branch: string; title: string; body: string }): Promise<number>;
   setPullBody(pull: number, body: string): Promise<void>;
-  ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: string[] }>;
+  ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: CiFailure[] }>;
   mergeable(pull: number): Promise<boolean>;
   merge(pull: number, sha: string): Promise<{ merged: boolean; reason: string }>;
   pull(pull: number): Promise<PullState>;
@@ -14,10 +15,12 @@ export type Forge = {
 export type PullState = { merged: boolean; headSha: string };
 
 type Reply = { status: number; json: unknown };
+type ContextStatus = { status: string; description: string; targetUrl: string };
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const PULL_PAGE_SIZE = 50;
 const MAX_PULL_PAGES = 100;
+const MESSAGE_LENGTH = 300;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const BRANCH_PATTERN = /^[A-Za-z0-9._/-]+$/;
 
@@ -64,17 +67,30 @@ function pullNumber(value: unknown): number {
   return number;
 }
 
-function newestStatuses(statuses: unknown[]): Map<string, string> {
-  const newest = new Map<string, string>();
+function optionalText(value: unknown): string {
+  const text = typeof value === 'string' ? value : '';
+  return text;
+}
+
+function newestStatuses(statuses: unknown[]): Map<string, ContextStatus> {
+  const newest = new Map<string, ContextStatus>();
   for (const entry of statuses) {
     const record = asRecord(entry);
     const context = record.context;
     const status = record.status;
     if (typeof context === 'string' && typeof status === 'string' && !newest.has(context)) {
-      newest.set(context, status);
+      newest.set(context, { status, description: optionalText(record.description), targetUrl: optionalText(record.target_url) });
     }
   }
   return newest;
+}
+
+function forgeMessage(json: unknown): string {
+  const isRecord = typeof json === 'object' && json !== null && !Array.isArray(json);
+  const raw = isRecord ? optionalText((json as Record<string, unknown>).message) : '';
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  const message = collapsed.slice(0, MESSAGE_LENGTH);
+  return message;
 }
 
 export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'>): Forge {
@@ -127,7 +143,7 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
           return found;
         }
       }
-      if (pulls.length < PULL_PAGE_SIZE) {
+      if (pulls.length === 0) {
         return null;
       }
     }
@@ -160,18 +176,21 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
     expectOk(reply, 'PATCH', path);
   }
 
-  async function ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: string[] }> {
+  async function ciState(sha: string, required: string[]): Promise<{ state: CiState; failed: CiFailure[] }> {
     checkSha(sha);
     const path = `/commits/${sha}/status`;
     const reply = await request('GET', path);
     const combined = asRecord(expectOk(reply, 'GET', path));
     const statuses = asArray(combined.statuses ?? []);
     const newest = newestStatuses(statuses);
-    const failed = required.filter((context) => {
-      const status = newest.get(context);
-      return status === 'failure' || status === 'error';
-    });
-    const allSuccess = required.every((context) => newest.get(context) === 'success');
+    const failed: CiFailure[] = [];
+    for (const context of required) {
+      const found = newest.get(context);
+      if (found !== undefined && (found.status === 'failure' || found.status === 'error')) {
+        failed.push({ context, description: found.description, targetUrl: found.targetUrl });
+      }
+    }
+    const allSuccess = required.every((context) => newest.get(context)?.status === 'success');
     let state: CiState = 'pending';
     if (failed.length > 0) {
       state = 'failure';
@@ -197,7 +216,9 @@ export function makeForge(env: Pick<Env, 'forgeUrl' | 'forgeToken' | 'forgeRepo'
     const path = `/pulls/${pull}/merge`;
     const reply = await request('POST', path, { Do: 'merge', delete_branch_after_merge: true, head_commit_id: sha });
     if (reply.status === 405 || reply.status === 409) {
-      const refused = { merged: false, reason: `Merge refused with HTTP ${reply.status}` };
+      const message = forgeMessage(reply.json);
+      const detail = message.length === 0 ? '' : `: ${message}`;
+      const refused = { merged: false, reason: `Merge refused with HTTP ${reply.status}${detail}` };
       return refused;
     }
     expectOk(reply, 'POST', path);

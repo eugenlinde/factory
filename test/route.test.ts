@@ -54,6 +54,33 @@ describe('routing', () => {
     expect(update.last).toEqual({ stage: 'build', outcome: 'done', reason: 'ok' });
   });
 
+  it('an again from build replaces only its own findings and keeps those that sent the run back', () => {
+    const review = { ...finding('r'), source: 'review' as const };
+    const ci = { ...finding('c'), source: 'ci' as const };
+    const deployed = { ...finding('d'), source: 'deploy' as const };
+    const merge = { ...finding('m'), source: 'merge' as const };
+    const oldChecks = finding('old');
+    const refused = { ...finding('refused'), source: 'diff' as const };
+    const state = run({ findings: [review, ci, deployed, merge, oldChecks, refused] });
+    const newChecks = finding('new');
+    const update = advance(state, 'build', { outcome: 'again', reason: 'checks failed', findings: [newChecks] });
+    expect(update.findings).toEqual([review, ci, deployed, merge, newChecks]);
+  });
+
+  it('an again from build without findings keeps the findings', () => {
+    const review = { ...finding('r'), source: 'review' as const };
+    const state = run({ findings: [review] });
+    const update = advance(state, 'build', { outcome: 'again', reason: 'agent timed out' });
+    expect(update.findings).toBeUndefined();
+  });
+
+  it('a build done clears all findings', () => {
+    const review = { ...finding('r'), source: 'review' as const };
+    const state = run({ findings: [review] });
+    const update = advance(state, 'build', { outcome: 'done', reason: 'pushed', findings: [] });
+    expect(update.findings).toEqual([]);
+  });
+
   it('again repeats the stage and counts tries', () => {
     const state = run();
     const after = apply(state, advance(state, 'build', { outcome: 'again', reason: 'flaky' }));

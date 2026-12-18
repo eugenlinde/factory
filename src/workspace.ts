@@ -33,6 +33,7 @@ type DiffEntry = {
 type RunOptions = { auth?: boolean; cwd?: string; bound?: boolean };
 
 const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_REFUSALS = 50;
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 const SYMLINK_MODE = '120000';
 const GITLINK_MODE = '160000';
@@ -72,6 +73,23 @@ function isProtected(file: string): boolean {
   const last = segments[segments.length - 1] ?? '';
   const protectedPath = folders.some((segment) => PROTECTED_DIRS.has(segment)) || PROTECTED_NAMES.has(last);
   return protectedPath;
+}
+
+function capRefusals(findings: Finding[]): Finding[] {
+  if (findings.length <= MAX_REFUSALS) {
+    return findings;
+  }
+  const more = findings.length - MAX_REFUSALS;
+  const rest: Finding = {
+    source: 'diff',
+    rule: 'diff-refused',
+    file: null,
+    line: null,
+    what: `…and ${more} more refused paths`,
+    why: 'Only the first refused paths are listed.',
+  };
+  const capped = [...findings.slice(0, MAX_REFUSALS), rest];
+  return capped;
 }
 
 function parseRaw(output: string): DiffEntry[] {
@@ -355,7 +373,8 @@ export function openWorkspace(runDir: string, remote: Remote, secrets: string[])
         refuse(entry.path, 'secret value in the change', 'A token value may not appear in a committed change.');
       }
     }
-    return findings;
+    const capped = capRefusals(findings);
+    return capped;
   }
 
   async function isEmpty(): Promise<boolean> {

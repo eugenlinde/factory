@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { RunAgent } from '../agent.js';
-import type { Forge } from '../forge.js';
+import type { CiFailure, Forge } from '../forge.js';
 import { CI_POLL_MS, CI_TIMEOUT_MS } from '../limits.js';
 import { ReviewReply } from '../schemas.js';
 import type { Finding, Requirement, Run, StageResult } from '../state.js';
@@ -16,13 +16,18 @@ export type VerifyDeps = {
   now: () => number;
 };
 
-type CiOutcome = { timedOut: boolean; failed: string[] };
+type CiOutcome = { timedOut: boolean; failed: CiFailure[] };
 type ReviewOutcome = { ok: true; reviewed: boolean; summary: string; findings: Finding[] } | { ok: false; reason: string };
 
 const REVIEW_TEMPLATE = new URL('../../prompts/review.md', import.meta.url);
 const RUBRIC = new URL('../../prompts/rubric.md', import.meta.url);
 const TOOLS = ['Read', 'Glob', 'Grep'];
 const TITLE_LENGTH = 200;
+const CI_DETAIL_LENGTH = 300;
+const MAX_FAILED_POLLS = 3;
+const SETTLED_CI: CiOutcome = { timedOut: false, failed: [] };
+const TIMED_OUT_CI: CiOutcome = { timedOut: true, failed: [] };
+const UNNAMED_FAILURE: CiFailure[] = [{ context: 'required checks', description: '', targetUrl: '' }];
 
 function again(reason: string, change: Run['change']): StageResult {
   const result: StageResult = { outcome: 'again', reason, change };
@@ -65,19 +70,33 @@ export function pullBody(state: Run, review: string | null): string {
 
 async function waitForCi(sha: string, required: string[], deps: VerifyDeps): Promise<CiOutcome> {
   if (required.length === 0) {
-    return { timedOut: false, failed: [] };
+    return SETTLED_CI;
   }
   const start = deps.now();
+  let failedPolls = 0;
   for (;;) {
-    const ci = await deps.forge.ciState(sha, required);
+    let ci: Awaited<ReturnType<Forge['ciState']>>;
+    try {
+      ci = await deps.forge.ciState(sha, required);
+      failedPolls = 0;
+    } catch (error) {
+      failedPolls += 1;
+      if (failedPolls > MAX_FAILED_POLLS) {
+        throw error;
+      }
+      await deps.sleep(CI_POLL_MS);
+      continue;
+    }
     if (ci.state === 'success') {
-      return { timedOut: false, failed: [] };
+      return SETTLED_CI;
     }
     if (ci.state === 'failure') {
-      return { timedOut: false, failed: ci.failed.length > 0 ? ci.failed : ['required checks'] };
+      const failed = ci.failed.length > 0 ? ci.failed : UNNAMED_FAILURE;
+      const outcome: CiOutcome = { timedOut: false, failed };
+      return outcome;
     }
     if (deps.now() - start >= CI_TIMEOUT_MS) {
-      return { timedOut: true, failed: [] };
+      return TIMED_OUT_CI;
     }
     await deps.sleep(CI_POLL_MS);
   }
@@ -114,9 +133,16 @@ async function review(requirement: Requirement, deps: VerifyDeps): Promise<Revie
   return { ok: true, reviewed: reply.value.reviewed, summary: reply.value.summary, findings };
 }
 
-function ciFindings(failed: string[]): Finding[] {
+function ciWhy(failure: CiFailure): string {
+  const details = [failure.description, failure.targetUrl].map((text) => text.slice(0, CI_DETAIL_LENGTH));
+  const present = details.filter((text) => text.length > 0);
+  const why = ['required check failed', ...present].join('\n');
+  return why;
+}
+
+function ciFindings(failed: CiFailure[]): Finding[] {
   const findings = failed.map(
-    (name): Finding => ({ source: 'ci', rule: 'ci-failed', file: null, line: null, what: name, why: 'required check failed' }),
+    (failure): Finding => ({ source: 'ci', rule: 'ci-failed', file: null, line: null, what: failure.context, why: ciWhy(failure) }),
   );
   return findings;
 }

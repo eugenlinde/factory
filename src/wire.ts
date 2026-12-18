@@ -17,6 +17,8 @@ import type { Finding, Requirement, Run, Stage, StageResult } from './state.js';
 import { openWorkspace } from './workspace.js';
 import type { Workspace } from './workspace.js';
 
+const MAX_FINDINGS = 100;
+
 export type Parts = {
   makeForge: typeof makeForge;
   openWorkspace: typeof openWorkspace;
@@ -87,7 +89,8 @@ function cleanResult(result: StageResult, secrets: string[]): StageResult {
   });
   const cleaned: StageResult = { ...result, reason: redact(result.reason, secrets) };
   if (result.findings !== undefined) {
-    cleaned.findings = result.findings.map(cleanFinding);
+    const kept = result.findings.slice(0, MAX_FINDINGS);
+    cleaned.findings = kept.map(cleanFinding);
   }
   if (result.requirement !== undefined) {
     cleaned.requirement = cleanRequirement(result.requirement);
