@@ -43,6 +43,22 @@ describe('readEnv', () => {
     expect(() => readEnv({ ...validEnv, ...override })).toThrow(name);
   });
 
+  it('treats blank variables as unset', () => {
+    const env = readEnv({
+      ...validEnv,
+      ANTHROPIC_API_KEY: '',
+      DATA_DIR: '',
+      AGENT_IMAGE: '',
+    });
+    expect(env.claudeAuth.name).toBe('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(env.dataDir).toBe('./data');
+    expect(env.agentImage).toBe('factory-graph-agent');
+  });
+
+  it('refuses a blank FORGE_TOKEN as missing', () => {
+    expect(() => readEnv({ ...validEnv, FORGE_TOKEN: '' })).toThrow('FORGE_TOKEN');
+  });
+
   it('does not put any value into the error', () => {
     const source = { ...validEnv, FORGE_REPO: 'owner/app;rm' };
     let message = '';
@@ -78,10 +94,23 @@ describe('parseProjectConfig', () => {
     ['dotdot', { writablePaths: ['src/../x'] }],
     ['absolute', { writablePaths: ['/etc'] }],
     ['factory dir', { writablePaths: ['.factory/config.json'] }],
+    ['dotted factory dir', { writablePaths: ['./.factory/config.json'] }],
+    ['doubled slash factory dir', { writablePaths: ['.//.factory/x'] }],
     ['empty checks', { checks: [] }],
     ['unknown key', { extra: 1 }],
     ['bad health url', { deploy: { command: 'x', rollback: null, healthUrl: 'ftp://x' } }],
   ])('refuses %s', (_label, override) => {
     expect(() => parseProjectConfig(JSON.stringify({ ...fullConfig, ...override }))).toThrow();
+  });
+
+  it('refuses invalid JSON without quoting the input', () => {
+    const input = '{"setup": "secret-text"';
+    let message = '';
+    try {
+      parseProjectConfig(input);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe('Invalid project config: not valid JSON');
   });
 });

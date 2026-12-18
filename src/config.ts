@@ -38,7 +38,8 @@ const envSchema = z.object({
 
 const relativePath = nonEmpty.refine(
   (value) => {
-    const segments = value.split('/');
+    const rawSegments = value.split('/');
+    const segments = rawSegments.filter((segment) => segment !== '' && segment !== '.');
     const escapes = segments.includes('..');
     const absolute = value.startsWith('/');
     const factory = segments[0] === '.factory';
@@ -70,8 +71,15 @@ function failedNames(error: z.ZodError): string {
   return names;
 }
 
+function withoutBlanks(source: Record<string, string | undefined>): Record<string, string> {
+  const entries = Object.entries(source).filter(([, value]) => value !== undefined && value !== '');
+  const present = Object.fromEntries(entries) as Record<string, string>;
+  return present;
+}
+
 export function readEnv(source: Record<string, string | undefined>): Env {
-  const parsed = envSchema.safeParse(source);
+  const present = withoutBlanks(source);
+  const parsed = envSchema.safeParse(present);
   if (!parsed.success) {
     throw new Error(`Invalid environment: ${failedNames(parsed.error)}`);
   }
@@ -98,7 +106,12 @@ export function readEnv(source: Record<string, string | undefined>): Env {
 }
 
 export function parseProjectConfig(json: string): ProjectConfig {
-  const raw: unknown = JSON.parse(json);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    throw new Error('Invalid project config: not valid JSON');
+  }
   const parsed = projectSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error(`Invalid project config: ${failedNames(parsed.error)}`);
