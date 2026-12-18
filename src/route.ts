@@ -36,16 +36,19 @@ function advanceBack(state: Run, stage: Stage, result: StageResult): Partial<Run
     : {};
   if (state.rounds.builds >= MAX_BUILD_PASSES) {
     const last = escaped(stage, `limit: ${MAX_BUILD_PASSES} build passes`);
-    return { ...afterMerge, last };
+    const update = { ...afterMerge, last };
+    return update;
   }
   if (state.seen.includes(print)) {
     const last = escaped(stage, 'no progress: the same findings again');
-    return { ...afterMerge, last };
+    const update = { ...afterMerge, last };
+    return update;
   }
   const rounds = { builds: state.rounds.builds + 1, tries: 0 };
   const seen = [...state.seen, print];
   const last = { stage, outcome: result.outcome, reason: result.reason };
-  return { ...afterMerge, rounds, seen, last };
+  const update = { ...afterMerge, rounds, seen, last };
+  return update;
 }
 
 function advanceAgain(state: Run, stage: Stage, result: StageResult): Partial<Run> {
@@ -53,10 +56,12 @@ function advanceAgain(state: Run, stage: Stage, result: StageResult): Partial<Ru
   const rounds = { ...state.rounds, tries };
   if (tries >= MAX_STAGE_TRIES) {
     const last = escaped(stage, `${stage}: ${result.reason} (${MAX_STAGE_TRIES} tries)`);
-    return { rounds, last };
+    const update = { rounds, last };
+    return update;
   }
   const last = { stage, outcome: result.outcome, reason: result.reason };
-  return { rounds, last };
+  const update = { rounds, last };
+  return update;
 }
 
 function advanceDone(state: Run, stage: Stage, result: StageResult): Partial<Run> {
@@ -64,7 +69,8 @@ function advanceDone(state: Run, stage: Stage, result: StageResult): Partial<Run
   const rounds = { builds, tries: 0 };
   const last = { stage, outcome: result.outcome, reason: result.reason };
   const finished: Partial<Run> = stage === 'deploy' ? { status: 'done' } : {};
-  return { ...finished, rounds, last };
+  const update = { ...finished, rounds, last };
+  return update;
 }
 
 export function advance(state: Run, stage: Stage, result: StageResult): Partial<Run> {
@@ -95,8 +101,10 @@ export function resumed(state: Run, text: string): Partial<Run> {
   const rounds = { builds: 1, tries: 0 };
   if (state.last?.stage === 'gate') {
     const input = { ...state.input, notes: [...state.input.notes, text] };
-    return { rounds, seen: [], input };
+    const update = { rounds, seen: [], input };
+    return update;
   }
   const guidance = [...state.guidance, text];
-  return { rounds, seen: [], guidance };
+  const update = { rounds, seen: [], guidance };
+  return update;
 }

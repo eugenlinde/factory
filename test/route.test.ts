@@ -102,6 +102,22 @@ describe('routing', () => {
     expect(next(after)).toBe('build');
   });
 
+  it('back at pass 3 with findings seen before escapes with the limit reason', () => {
+    const findings = [finding('x')];
+    const state = run({ rounds: { builds: 3, tries: 0 }, seen: [fingerprint(findings)] });
+    const after = apply(state, advance(state, 'verify', { outcome: 'back', reason: 'red', findings }));
+    expect(after.last?.reason).toBe('limit: 3 build passes');
+  });
+
+  it('a merged back that escapes still clears the change and counts the merge', () => {
+    const change = { branch: 'b', sha: 'abc', pull: 4 };
+    const state = run({ change, rounds: { builds: 3, tries: 0 } });
+    const after = apply(state, advance(state, 'deploy', { outcome: 'back', reason: 'down', findings: [finding('d')], merged: true }));
+    expect(after.last?.outcome).toBe('escape');
+    expect(after.change).toBeNull();
+    expect(after.merges).toBe(1);
+  });
+
   it('red from the gate goes to escape', () => {
     const state = run();
     const after = apply(state, advance(state, 'gate', { outcome: 'red', reason: 'unclear' }));
