@@ -1,8 +1,9 @@
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { dockerArgs } from '../src/container.js';
 import { makeRunAgent } from '../src/agent.js';
 import type { AgentRequest } from '../src/agent.js';
 import type { ContainerRequest, ContainerResult } from '../src/container.js';
@@ -69,7 +70,8 @@ describe('makeRunAgent', () => {
     const runAgent = build(reply());
     await runAgent(request());
     await runAgent({ ...request(), role: 'gate' });
-    expect(seen.map((entry) => entry.request.name)).toEqual(['fg-abc123-review-1', 'fg-abc123-gate-2']);
+    const names = seen.map((entry) => entry.request.name);
+    expect(names).toEqual(['fg-abc123-review-1', 'fg-abc123-gate-2']);
   });
 
   it('output that is not JSON is not ok', async () => {
@@ -122,7 +124,8 @@ describe('makeRunAgent', () => {
     await build(reply())(request(prompt));
     const container = seen[0]?.request;
     const strings = [...(container?.command ?? []), ...Object.values(container?.env ?? {})];
-    expect(strings.filter((text) => text.includes('rm -rf') || text.includes('line three'))).toEqual([]);
+    const leaking = strings.filter((text) => text.includes('rm -rf') || text.includes('line three'));
+    expect(leaking).toEqual([]);
     expect(seen[0]?.stdin).toBe(prompt);
   });
 
@@ -131,7 +134,8 @@ describe('makeRunAgent', () => {
     await build(reply())(request(prompt));
     expect(seen[0]?.stdin).toHaveLength(100_000);
     const strings = [...(seen[0]?.request.command ?? []), ...Object.values(seen[0]?.request.env ?? {})];
-    expect(strings.some((text) => text.includes('xxxxxxxxxx'))).toBe(false);
+    const carriesPrompt = strings.some((text) => text.includes('xxxxxxxxxx'));
+    expect(carriesPrompt).toBe(false);
   });
 
   it('the stdin file is outside the workspace and unique per call', async () => {
@@ -140,7 +144,8 @@ describe('makeRunAgent', () => {
     await runAgent(request());
     const files = seen.map((entry) => entry.request.stdinFile ?? '');
     expect(files[0]).not.toBe(files[1]);
-    expect(files.every((file) => file.startsWith(join(base, 'prompts')))).toBe(true);
+    const outside = files.every((file) => file.startsWith(join(base, 'prompts')));
+    expect(outside).toBe(true);
   });
 
   it('refuses a prompts directory inside the workspace', async () => {
@@ -152,7 +157,7 @@ describe('makeRunAgent', () => {
       promptsDir: join(base, 'work', 'prompts'),
     });
     const result = await runAgent(request());
-    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, reason: 'prompts directory is inside the workspace' });
     expect(seen).toEqual([]);
   });
 
@@ -168,5 +173,48 @@ describe('makeRunAgent', () => {
       expect(JSON.stringify(result)).not.toContain(SECRET);
       expect(result.ok).toBe(false);
     }
+  });
+
+  it('an unwritable promptsDir is not started', async () => {
+    const blocker = join(base, 'blocker');
+    await writeFile(blocker, 'file');
+    const runAgent = makeRunAgent({
+      run: async () => reply(),
+      image: 'factory-graph-agent',
+      auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
+      runId: 'abc123',
+      promptsDir: join(blocker, 'prompts'),
+    });
+    const result = await runAgent(request());
+    expect(result).toEqual({ ok: false, reason: 'agent could not be started' });
+  });
+
+  it('a run that throws is not started', async () => {
+    const runAgent = makeRunAgent({
+      run: async () => {
+        throw new Error(`boom ${SECRET}`);
+      },
+      image: 'factory-graph-agent',
+      auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
+      runId: 'abc123',
+      promptsDir: join(base, 'prompts'),
+    });
+    const result = await runAgent(request());
+    expect(result).toEqual({ ok: false, reason: 'agent could not be started' });
+  });
+
+  it('an invalid runId rejected by the real dockerArgs is not started', async () => {
+    const runAgent = makeRunAgent({
+      run: async (container) => {
+        dockerArgs(container);
+        return reply();
+      },
+      image: 'factory-graph-agent',
+      auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
+      runId: 'BAD ID',
+      promptsDir: join(base, 'prompts'),
+    });
+    const result = await runAgent(request());
+    expect(result).toEqual({ ok: false, reason: 'agent could not be started' });
   });
 });

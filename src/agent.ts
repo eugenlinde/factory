@@ -53,6 +53,7 @@ function rejected(reason: string): { ok: false; reason: string } {
 }
 
 const PROMPTS_INSIDE = rejected('prompts directory is inside the workspace');
+const NOT_STARTED = rejected('agent could not be started');
 const TIMED_OUT = rejected('agent timed out');
 const NOT_JSON = rejected('agent reply is not JSON');
 const REPORTED_ERROR = rejected('agent reported an error');
@@ -65,12 +66,12 @@ export function makeRunAgent(deps: AgentDeps): RunAgent {
       return PROMPTS_INSIDE;
     }
     calls += 1;
-    const jsonSchema = JSON.stringify(z.toJSONSchema(request.schema, { target: 'draft-7' }));
-    const toolList = request.tools.join(',');
     const promptFile = join(deps.promptsDir, `${randomUUID()}.txt`);
-    await mkdir(deps.promptsDir, { recursive: true });
-    await writeFile(promptFile, request.prompt, { encoding: 'utf8', mode: 0o600 });
     try {
+      const jsonSchema = JSON.stringify(z.toJSONSchema(request.schema, { target: 'draft-7' }));
+      const toolList = request.tools.join(',');
+      await mkdir(deps.promptsDir, { recursive: true });
+      await writeFile(promptFile, request.prompt, { encoding: 'utf8', mode: 0o600 });
       const result = await deps.run({
         name: `fg-${deps.runId}-${request.role}-${calls}`,
         image: deps.image,
@@ -117,8 +118,10 @@ export function makeRunAgent(deps: AgentDeps): RunAgent {
       }
       const ok = { ok: true as const, value: parsed.data };
       return ok;
+    } catch {
+      return NOT_STARTED;
     } finally {
-      await rm(promptFile, { force: true });
+      await rm(promptFile, { force: true }).catch(() => undefined);
     }
   };
   return runAgent;
