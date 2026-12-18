@@ -70,14 +70,16 @@ export async function build(state: Run, deps: BuildDeps): Promise<StageResult> {
   const start = repairing ? STARTS_FROM_ATTEMPT : STARTS_FROM_MAIN;
   const config = await workspace.trustedConfig();
   const template = await readFile(TEMPLATE, 'utf8');
+  const setupLines = config.setup === null ? [] : [`setup: ${config.setup}`];
   const checkLines = config.checks.map((check) => `${check.name}: ${check.command}`);
+  const commandLines = [...setupLines, ...checkLines];
   const prompt = fillPrompt(template, {
     start,
     requirement: fence('requirement', describeRequirement(requirement)),
     findings: fence('findings', describeFindings(state.findings)),
     guidance: fence('guidance', bullets(state.guidance)),
     writablePaths: bullets(config.writablePaths),
-    checks: bullets(checkLines),
+    checks: bullets(commandLines),
   });
   const reply = await agent({ role: 'build', prompt, schema: BuildReply, workspaceDir: workspace.dir, tools: TOOLS, readOnly: false });
   if (!reply.ok) {

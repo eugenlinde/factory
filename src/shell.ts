@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 export type ShellResult = { exitCode: number; output: string; timedOut: boolean };
 export type RunShell = (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ShellResult>;
@@ -19,6 +20,8 @@ export const runShell: RunShell = (command, options) => {
     let timedOut = false;
     let settled = false;
     let grace: NodeJS.Timeout | undefined;
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
     const child = spawn('sh', ['-c', command], {
       cwd: options.cwd,
       env: childEnvironment(),
@@ -32,13 +35,14 @@ export const runShell: RunShell = (command, options) => {
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
+      output = (output + outDecoder.end() + errDecoder.end()).slice(-MAX_OUTPUT);
       child.stdout.destroy();
       child.stderr.destroy();
       const result: ShellResult = { exitCode, output, timedOut };
       resolve(result);
     };
-    const collect = (chunk: Buffer) => {
-      output = (output + chunk.toString('utf8')).slice(-MAX_OUTPUT);
+    const collect = (decoder: StringDecoder) => (chunk: Buffer) => {
+      output = (output + decoder.write(chunk)).slice(-MAX_OUTPUT);
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -49,8 +53,8 @@ export const runShell: RunShell = (command, options) => {
       }
       finish(1);
     }, options.timeoutMs);
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
+    child.stdout.on('data', collect(outDecoder));
+    child.stderr.on('data', collect(errDecoder));
     child.on('error', (error) => {
       output += error.message;
       finish(127);

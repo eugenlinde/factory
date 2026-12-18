@@ -5,7 +5,7 @@ import { pullBody, pullTitle, verify } from '../../src/stages/verify.js';
 import { config, fakeAgent, fakeWorkspace, run } from './fakes.js';
 
 const requirement = { summary: 'Add a goal', criteria: ['goal is saved', 'goal below zero is refused'], assumed: ['default goal 8,000'] };
-const change = { branch: 'factory/abc123-1', sha: 'a1b2c3d', pull: null };
+const change = { branch: 'factory/abcdef123456-1', sha: 'a1b2c3d', pull: null };
 const clean = { reviewed: true, summary: 'Read the goal code and its tests.', findings: [] };
 const issue = {
   severity: 'major',

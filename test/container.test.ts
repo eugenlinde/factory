@@ -3,7 +3,7 @@ import { dockerArgs, removeContainers } from '../src/container.js';
 import type { ContainerRequest } from '../src/container.js';
 
 const request: ContainerRequest = {
-  name: 'fg-abc123-agent-1',
+  name: 'fg-abcdef123456-agent-1',
   image: 'factory-graph-agent',
   workdir: '/data/run/work',
   command: ['claude', '-p'],
@@ -28,7 +28,7 @@ describe('dockerArgs', () => {
       'run',
       '--rm',
       '--name',
-      'fg-abc123-agent-1',
+      'fg-abcdef123456-agent-1',
       '-v',
       '/data/run/work:/work',
       '-w',

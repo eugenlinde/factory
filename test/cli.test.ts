@@ -218,9 +218,9 @@ describe('resume', () => {
 
   it('of an unknown run exits 1 and creates nothing', async () => {
     const { stages } = fakeStages();
-    const code = await main(['resume', 'zzzzzz', 'x'], deps({ stages: () => stages }));
+    const code = await main(['resume', 'zzzzzzzzzzzz', 'x'], deps({ stages: () => stages }));
     expect(code).toBe(1);
-    expect(lines).toEqual(['error: no such run: zzzzzz']);
+    expect(lines).toEqual(['error: no such run: zzzzzzzzzzzz']);
     expect(existsSync(path.join(dataDir, 'runs'))).toBe(false);
   });
 });
@@ -389,7 +389,7 @@ describe('checkpoint durability', () => {
 });
 
 describe('run ids', () => {
-  it.each(['../x', 'a/b', '..', 'ABCDEF', 'abc', 'abcdefghijklm', 'abc def'])('%s is refused before the filesystem is touched', async (id) => {
+  it.each(['../x', 'a/b', '..', 'ABCDEF', 'abc', 'abcdef', 'abcdefghijk', 'abcdefghijklm', 'abc def'])('%s is refused before the filesystem is touched', async (id) => {
     const { stages } = fakeStages();
     const statusCode = await main(['status', id], deps({ stages: () => stages }));
     const resumeCode = await main(['resume', id], deps({ stages: () => stages }));
@@ -400,9 +400,9 @@ describe('run ids', () => {
   });
 
   it('status of an unknown valid id fails cleanly', async () => {
-    const code = await main(['status', 'zzzzzz'], deps());
+    const code = await main(['status', 'zzzzzzzzzzzz'], deps());
     expect(code).toBe(1);
-    expect(lines).toEqual(['error: no such run: zzzzzz']);
+    expect(lines).toEqual(['error: no such run: zzzzzzzzzzzz']);
   });
 });
 
@@ -483,7 +483,7 @@ describe('status', () => {
 });
 
 describe('usage', () => {
-  it.each([[[]], [['bogus']], [['status', 'abcdef', 'extra']]])('%j exits 1 with usage', async (argv) => {
+  it.each([[[]], [['bogus']], [['status', 'abcdefabcdef', 'extra']]])('%j exits 1 with usage', async (argv) => {
     const code = await main(argv, deps());
     expect(code).toBe(1);
     expect(lines.some((line) => line.startsWith('usage:'))).toBe(true);

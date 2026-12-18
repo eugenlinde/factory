@@ -49,6 +49,11 @@ describe('runShell', () => {
     expect(printed).toBe('/');
   });
 
+  it('keeps a multi-byte character that arrives split across two chunks', async () => {
+    const result = await runShell("printf '\\303'; sleep 0.2; printf '\\251\\n'", options);
+    expect(result.output).toBe('é\n');
+  });
+
   it('keeps only the last megabyte of output', async () => {
     const result = await runShell('head -c 1500000 /dev/zero | tr "\\0" a; echo end', options);
     expect(result.output.length).toBe(1_000_000);

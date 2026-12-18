@@ -24,7 +24,7 @@ Guidance from the owner, oldest first, or none:
 {{writablePaths}}
 
 Everything else is off limits and the change is refused: build and package files, workflows, the factory's own files, instruction files (`CLAUDE.md`, `AGENTS.md`, `.claude/`), infrastructure. If the requirement cannot be met within these limits (it needs a new dependency, for example), do not work around it and do not leave a half-change: change nothing and say why.
-- With the Bash tool run only the project's own checks, written exactly as below. Nothing else runs: no network, no other command. Do not change directory; give every path from the root of the working folder.
+- With the Bash tool run only the project's own setup command and checks, written exactly as below. Run no other command. Do not change directory; give every path from the root of the working folder.
 
 {{checks}}
 

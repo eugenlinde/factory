@@ -22,11 +22,11 @@ describe('build', () => {
     expect(result).toEqual({
       outcome: 'done',
       reason: 'pushed a1b2c3d',
-      change: { branch: 'factory/abc123-1', sha: SHA, pull: null },
+      change: { branch: 'factory/abcdef123456-1', sha: SHA, pull: null },
       findings: [],
     });
     expect(calls).toEqual([
-      'prepare factory/abc123-1',
+      'prepare factory/abcdef123456-1',
       'trustedConfig',
       'refusals',
       'isEmpty',
@@ -43,9 +43,9 @@ describe('build', () => {
   it('keeps the pull number of the existing change', async () => {
     const { agent } = fakeAgent(ok);
     const { workspace } = fakeWorkspace();
-    const change = { branch: 'factory/abc123-1', sha: 'old', pull: 7 };
+    const change = { branch: 'factory/abcdef123456-1', sha: 'old', pull: 7 };
     const result = await build(run({ requirement, change }), { agent, workspace, checks: fakeChecks() });
-    expect(result.change).toEqual({ branch: 'factory/abc123-1', sha: SHA, pull: 7 });
+    expect(result.change).toEqual({ branch: 'factory/abcdef123456-1', sha: SHA, pull: 7 });
   });
 
   it('an agent that is not ok is again and nothing is pushed', async () => {
@@ -91,7 +91,7 @@ describe('build', () => {
   it('a second pass does not prepare the workspace again', async () => {
     const { agent } = fakeAgent(ok);
     const { workspace, calls } = fakeWorkspace();
-    const change = { branch: 'factory/abc123-1', sha: 'old', pull: null };
+    const change = { branch: 'factory/abcdef123456-1', sha: 'old', pull: null };
     await build(run({ requirement, change, findings: [finding()] }), { agent, workspace, checks: fakeChecks() });
     expect(calls.some((call) => call.startsWith('prepare'))).toBe(false);
   });
@@ -100,7 +100,7 @@ describe('build', () => {
     const { agent, requests } = fakeAgent(ok);
     const { workspace, calls } = fakeWorkspace();
     await build(run({ requirement }), { agent, workspace, checks: fakeChecks() });
-    expect(calls[0]).toBe('prepare factory/abc123-1');
+    expect(calls[0]).toBe('prepare factory/abcdef123456-1');
     expect(requests[0]?.prompt).toContain('current main branch');
   });
 
@@ -119,7 +119,7 @@ describe('build', () => {
   it('a merge finding does not prepare the workspace again on a retry', async () => {
     const { agent, requests } = fakeAgent(ok);
     const { workspace, calls } = fakeWorkspace();
-    const change = { branch: 'factory/abc123-1', sha: 'old', pull: 3 };
+    const change = { branch: 'factory/abcdef123456-1', sha: 'old', pull: 3 };
     const conflict = finding({ source: 'merge', rule: 'conflict', what: 'main moved' });
     const state = run({ requirement, change, rounds: { builds: 2, tries: 1 }, findings: [conflict] });
     await build(state, { agent, workspace, checks: fakeChecks() });
@@ -132,7 +132,7 @@ describe('build', () => {
     const { workspace } = fakeWorkspace();
     const review = finding({ source: 'review', rule: 'no-test', what: 'no zero case' });
     const failed = [finding({ what: 'unit', why: 'expected 1 got 2' })];
-    const change = { branch: 'factory/abc123-1', sha: 'old', pull: 3 };
+    const change = { branch: 'factory/abcdef123456-1', sha: 'old', pull: 3 };
     const state = run({ requirement, change, rounds: { builds: 2, tries: 0 }, findings: [review] });
     const result = await build(state, { agent, workspace, checks: fakeChecks({ green: false, findings: failed }) });
     const after = { ...state, ...advance(state, 'build', result) };
@@ -146,16 +146,16 @@ describe('build', () => {
   it('a merge finding prepares the workspace again', async () => {
     const { agent } = fakeAgent(ok);
     const { workspace, calls } = fakeWorkspace();
-    const change = { branch: 'factory/abc123-1', sha: 'old', pull: 3 };
+    const change = { branch: 'factory/abcdef123456-1', sha: 'old', pull: 3 };
     const conflict = finding({ source: 'merge', rule: 'conflict', what: 'main moved' });
     await build(run({ requirement, change, merges: 1, findings: [conflict] }), { agent, workspace, checks: fakeChecks() });
-    expect(calls[0]).toBe('prepare factory/abc123-2');
+    expect(calls[0]).toBe('prepare factory/abcdef123456-2');
   });
 
   it('the prompt on a later pass contains the findings and the guidance', async () => {
     const { agent, requests } = fakeAgent(ok);
     const { workspace } = fakeWorkspace();
-    const change = { branch: 'factory/abc123-1', sha: 'old', pull: null };
+    const change = { branch: 'factory/abcdef123456-1', sha: 'old', pull: null };
     const state = run({
       requirement,
       change,
@@ -170,6 +170,16 @@ describe('build', () => {
     expect(prompt).toContain('goal is saved');
     expect(prompt).toContain('- src');
     expect(prompt).toContain('unit: npm test');
+  });
+
+  it('the prompt names the setup command with the checks', async () => {
+    const { agent, requests } = fakeAgent(ok);
+    const { workspace } = fakeWorkspace({ trustedConfig: vi.fn(async () => ({ ...config, setup: 'npm ci' })) });
+    await build(run({ requirement }), { agent, workspace, checks: fakeChecks() });
+    const prompt = requests[0]?.prompt ?? '';
+    expect(prompt).toContain('- setup: npm ci');
+    expect(prompt).toContain('- unit: npm test');
+    expect(prompt).not.toContain('no network');
   });
 
   it('without a requirement it is again before touching the workspace', async () => {

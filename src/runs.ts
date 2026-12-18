@@ -4,7 +4,7 @@ import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { SqliteSaver } from '@langchain/langgraph-checkpoint-sqlite';
 
-const RUN_ID_PATTERN = /^[a-z0-9]{6,12}$/;
+const RUN_ID_PATTERN = /^[a-z0-9]{12}$/;
 const PID_PATTERN = /^[1-9][0-9]{0,9}$/;
 const SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
 const SIGNAL_EXIT: Record<string, number> = { SIGINT: 130, SIGTERM: 143 };

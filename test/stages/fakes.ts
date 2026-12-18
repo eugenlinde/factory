@@ -15,7 +15,7 @@ export const config: ProjectConfig = {
 
 export function run(over: Partial<Run> = {}): Run {
   const state: Run = {
-    runId: 'abc123',
+    runId: 'abcdef123456',
     input: { source: 'owner', text: 'add a goal', notes: [] },
     requirement: null,
     change: null,

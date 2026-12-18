@@ -7,3 +7,4 @@ export const CI_TIMEOUT_MS = 1_800_000;
 export const CI_POLL_MS = 10_000;
 export const DEPLOY_TIMEOUT_MS = 900_000;
 export const HEALTH_TIMEOUT_S = 120;
+export const REQUEST_TIMEOUT_MS = 30_000;

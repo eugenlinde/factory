@@ -1,4 +1,5 @@
 import type { Env } from './config.js';
+import { REQUEST_TIMEOUT_MS } from './limits.js';
 
 export type CiState = 'pending' | 'success' | 'failure';
 export type CiFailure = { context: string; description: string; targetUrl: string };
@@ -17,7 +18,6 @@ export type PullState = { merged: boolean; headSha: string };
 type Reply = { status: number; json: unknown };
 type ContextStatus = { status: string; description: string; targetUrl: string };
 
-const REQUEST_TIMEOUT_MS = 30_000;
 const PULL_PAGE_SIZE = 50;
 const MAX_PULL_PAGES = 100;
 const MESSAGE_LENGTH = 300;

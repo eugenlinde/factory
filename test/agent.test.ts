@@ -32,7 +32,7 @@ function build(result: ContainerResult) {
     run,
     image: 'factory-graph-agent',
     auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
-    runId: 'abc123',
+    runId: 'abcdef123456',
     promptsDir: join(base, 'prompts'),
     logsDir: join(base, 'logs'),
   });
@@ -58,7 +58,7 @@ describe('makeRunAgent', () => {
   it('builds the claude command from the request', async () => {
     await build(reply())(request());
     const container = seen[0]?.request;
-    expect(container?.name).toBe('fg-abc123-review-1');
+    expect(container?.name).toBe('fg-abcdef123456-review-1');
     expect(container?.workdir).toBe(join(base, 'work'));
     expect(container?.timeoutMs).toBe(1_800_000);
     const command = container?.command ?? [];
@@ -80,7 +80,7 @@ describe('makeRunAgent', () => {
     await runAgent(request());
     await runAgent({ ...request(), role: 'gate' });
     const names = seen.map((entry) => entry.request.name);
-    expect(names).toEqual(['fg-abc123-review-1', 'fg-abc123-gate-2']);
+    expect(names).toEqual(['fg-abcdef123456-review-1', 'fg-abcdef123456-gate-2']);
   });
 
   it('output that is not JSON is not ok', async () => {
@@ -162,7 +162,7 @@ describe('makeRunAgent', () => {
       run: async () => reply(),
       image: 'factory-graph-agent',
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
-      runId: 'abc123',
+      runId: 'abcdef123456',
       promptsDir: join(base, 'work', 'prompts'),
       logsDir: join(base, 'logs'),
     });
@@ -192,7 +192,7 @@ describe('makeRunAgent', () => {
       run: async () => reply(),
       image: 'factory-graph-agent',
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
-      runId: 'abc123',
+      runId: 'abcdef123456',
       promptsDir: join(blocker, 'prompts'),
       logsDir: join(base, 'logs'),
     });
@@ -207,7 +207,7 @@ describe('makeRunAgent', () => {
       },
       image: 'factory-graph-agent',
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
-      runId: 'abc123',
+      runId: 'abcdef123456',
       promptsDir: join(base, 'prompts'),
       logsDir: join(base, 'logs'),
     });
@@ -261,7 +261,7 @@ describe('makeRunAgent', () => {
       run: async () => reply(),
       image: 'factory-graph-agent',
       auth: { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: SECRET },
-      runId: 'abc123',
+      runId: 'abcdef123456',
       promptsDir: join(base, 'prompts'),
       logsDir: join(blocker, 'logs'),
     });

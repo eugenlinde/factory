@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
 
 export type ContainerRequest = {
   name: string;
@@ -22,6 +23,7 @@ const WORKDIR_PATTERN = /^\/[^\s:,]*$/;
 const IMAGE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._\/:@-]*$/;
 const PASSED_FROM_PARENT = ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'];
 const OUTPUT_LIMIT = 1_000_000;
+const KILL_WAIT_MS = 5000;
 
 export function dockerArgs(request: ContainerRequest): string[] {
   if (!NAME_PATTERN.test(request.name)) {
@@ -69,8 +71,8 @@ function childEnvironment(env: Record<string, string>): Record<string, string> {
   return merged;
 }
 
-function appendTail(current: string, chunk: Buffer): string {
-  const joined = current + chunk.toString('utf8');
+function appendTail(current: string, chunk: string): string {
+  const joined = current + chunk;
   const tail = joined.length > OUTPUT_LIMIT ? joined.slice(joined.length - OUTPUT_LIMIT) : joined;
   return tail;
 }
@@ -78,8 +80,16 @@ function appendTail(current: string, chunk: Buffer): string {
 function killContainer(name: string): Promise<void> {
   const done = new Promise<void>((resolve) => {
     const killer = spawn('docker', ['kill', name], { stdio: 'ignore', env: childEnvironment({}) });
-    killer.on('error', () => resolve());
-    killer.on('close', () => resolve());
+    const finish = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      killer.kill('SIGKILL');
+      finish();
+    }, KILL_WAIT_MS);
+    killer.on('error', finish);
+    killer.on('close', finish);
   });
   return done;
 }
@@ -96,12 +106,16 @@ export const runContainer: RunContainer = async (request) => {
     let stderr = '';
     let timedOut = false;
     let settled = false;
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
     const finish = (exitCode: number): void => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimeout(timer);
+      stdout = appendTail(stdout, outDecoder.end());
+      stderr = appendTail(stderr, errDecoder.end());
       resolve({ exitCode, stdout, stderr, timedOut });
     };
     const timer = setTimeout(() => {
@@ -110,17 +124,17 @@ export const runContainer: RunContainer = async (request) => {
       child.kill('SIGKILL');
     }, request.timeoutMs);
     child.stdout?.on('data', (chunk: Buffer) => {
-      stdout = appendTail(stdout, chunk);
+      stdout = appendTail(stdout, outDecoder.write(chunk));
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderr = appendTail(stderr, chunk);
+      stderr = appendTail(stderr, errDecoder.write(chunk));
     });
     if (input !== null && child.stdin) {
       child.stdin.on('error', () => undefined);
       child.stdin.end(input);
     }
     child.on('error', (error) => {
-      stderr = appendTail(stderr, Buffer.from(error.message));
+      stderr = appendTail(stderr, error.message);
       finish(127);
     });
     child.on('close', (code) => {
@@ -146,8 +160,9 @@ export const runDocker: RunDocker = (args) => {
     const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'ignore'], env: childEnvironment({}) });
     let stdout = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), DOCKER_CLEANUP_TIMEOUT_MS);
+    const decoder = new StringDecoder('utf8');
     child.stdout.on('data', (chunk: Buffer) => {
-      stdout = appendTail(stdout, chunk);
+      stdout = appendTail(stdout, decoder.write(chunk));
     });
     child.on('error', () => {
       clearTimeout(timer);

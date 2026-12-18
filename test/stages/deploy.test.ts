@@ -5,7 +5,7 @@ import type { RunShell, ShellResult } from '../../src/shell.js';
 import { deploy } from '../../src/stages/deploy.js';
 import { config, fakeWorkspace, run } from './fakes.js';
 
-const change = { branch: 'factory/abc123-1', sha: 'a1b2c3d', pull: 7 };
+const change = { branch: 'factory/abcdef123456-1', sha: 'a1b2c3d', pull: 7 };
 const ok: ShellResult = { exitCode: 0, output: 'fine', timedOut: false };
 const failed: ShellResult = { exitCode: 1, output: 'boom', timedOut: false };
 

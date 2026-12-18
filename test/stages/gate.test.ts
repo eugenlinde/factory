@@ -17,7 +17,7 @@ describe('gate', () => {
     const { workspace, calls } = fakeWorkspace();
     const result = await gate(run(), { agent, workspace });
     expect(result).toEqual({ outcome: 'done', reason: 'requirement ready', requirement });
-    expect(calls[0]).toBe('prepare factory/abc123-1');
+    expect(calls[0]).toBe('prepare factory/abcdef123456-1');
     expect(requests[0]?.tools).toEqual(['Read', 'Glob', 'Grep']);
     expect(requests[0]?.role).toBe('gate');
     expect(requests[0]?.workspaceDir).toBe('/work/repo');
