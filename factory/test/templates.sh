@@ -210,7 +210,8 @@ for file in "$TEMPLATES"/*.yml; do
   name=$(basename "$file" .yml)
   scripts=$(as_json "$file" | jq -c '[.jobs[].steps[]?.run // empty | select(contains("git init -q core"))]')
   total=$(jq 'length' <<< "$scripts")
-  for index in $(seq 0 $((total - 1))); do
+  check "$name has a step that fetches the core" yes "$([ "$total" -ge 1 ] && echo yes || echo no)"
+  for ((index = 0; index < total; index++)); do
     script=$(jq -r --argjson i "$index" '.[$i]' <<< "$scripts")
     log=$(run_fetch "$script" https://github.example/o/factory)
     check "$name #$index: fetches from CORE_URL" yes "$(grep -qF 'https://github.example/o/factory v9.9.9' <<< "$log" && echo yes || echo no)"
