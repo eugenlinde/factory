@@ -1,0 +1,10 @@
+export const MAX_BUILD_PASSES = 3;
+export const MAX_STAGE_TRIES = 3;
+export const RECURSION_LIMIT = 100;
+export const AGENT_TIMEOUT_MS = 1_800_000;
+export const CHECKS_TIMEOUT_MS = 900_000;
+export const CI_TIMEOUT_MS = 1_800_000;
+export const CI_POLL_MS = 10_000;
+export const DEPLOY_TIMEOUT_MS = 900_000;
+export const HEALTH_TIMEOUT_S = 120;
+export const REQUEST_TIMEOUT_MS = 30_000;
