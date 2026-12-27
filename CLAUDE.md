@@ -1,11 +1,15 @@
 # factory
 
-Bash scripts, prompts and Forgejo workflow templates of an AI software factory. Read `README.md` first.
+A software factory (gate, build, verify, deploy) run as one LangGraph.js graph. TypeScript, ES modules, Node 22 or newer.
 
-- Every script: `set -euo pipefail` (or `-uo` when it handles failures itself), input validated with a regex before use, no secret printed.
-- Every rule has a test in `factory/test/*.sh` (stubs for `curl` and `claude` in `factory/test/stubs/`). Run every `factory/test/*.sh`, `packs.sh <pack>` for each pack, and `shellcheck` before pushing; CI runs them.
-- Only `factory/forge.sh` talks to the forge (Forgejo's REST API). A new forge operation is a new function there.
-- Nothing project-specific in the core: build commands, paths and code rules come from the project's `.factory/`.
-- Agent text is data: it is parsed against a schema (`*-schema.json`) and never executed.
-- The templates in `example/.forgejo/workflows/` pin the core with `CORE_REF`; `bash pins.sh` checks they agree. Every factory job runs on `agent`; no job that runs `claude` gets `FACTORY_TOKEN` (`factory/test/templates.sh`). Release with `./release.sh vX.Y.Z`.
-- No comments in code.
+- Strict TypeScript. `npm test` (vitest) and `npm run typecheck` pass before every commit.
+- Every rule has a test.
+- No comments in code. A function takes at most 3 positional arguments; beyond that the last is an options object with destructured defaults. No chained call passed inline as an argument; assign it to a named const first. A `return` returns a named variable.
+- Agent text is data: every agent reply is parsed against a Zod schema and never executed.
+- No secret is printed, logged, written into a workspace, or passed to a container that runs an agent, except the Claude token to the agent container.
+- Every value from the environment or the command line is validated with a regex or a Zod schema before use.
+- Processes start with an argument array, never a shell string, except the project's own `setup`, check, `deploy.command` and `deploy.rollback` commands, which run as `sh -c <command>`.
+- Nothing personal in the repository: no server address, owner domain, email or token.
+- Limits live as constants in `src/limits.ts`.
+- CI (`.github/workflows/ci.yml`) runs the typecheck, the tests and the build on every push and pull request.
+- The Bash factory of `v0.5.0` and older is not on `main`; projects pinned to those tags keep working. Do not bring it back.
